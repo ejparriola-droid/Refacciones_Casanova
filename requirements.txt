@@ -1,0 +1,8 @@
+streamlit
+supabase
+pandas
+openpyxl
+requests
+plotly
+xlsxwriter
+tzdata
