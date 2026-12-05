@@ -2,8 +2,7 @@
 import streamlit as st
 
 from supabase import create_client
-from supabase.lib.client_options import ClientOptions
-
+from supabase import ClientOptions
 from conexion import (
     sesion_activa,
     es_admin,
