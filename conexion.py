@@ -18,7 +18,16 @@ logger.setLevel(logging.INFO)
 def registrar_error(etapa, error):
 
     tipo = type(error).__name__
+    if isinstance(error, AttributeError):
+        atributo = getattr(error, "name", None)
+        objeto = getattr(error, "obj", None)
 
+        logger.error(
+            "[DIAGNOSTICO] Atributo faltante: %s | Objeto: %s",
+            atributo if atributo and atributo.isidentifier()
+            else "No identificado",
+            type(objeto).__name__
+        )
     codigo = getattr(error, "code", None)
 
     # Solo registrar codigos conocidos y seguros.
