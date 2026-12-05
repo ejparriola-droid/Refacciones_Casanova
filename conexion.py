@@ -2,8 +2,7 @@
 import streamlit as st
 import logging
 from supabase import create_client
-from supabase.lib.client_options import ClientOptions
-
+from supabase import ClientOptions
 
 # =====================================================
 # REFACCIONES CASANOVA
