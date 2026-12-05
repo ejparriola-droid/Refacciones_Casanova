@@ -1,0 +1,315 @@
+import re
+from io import BytesIO
+from datetime import date
+
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+
+from conexion import (inicializar_sesion, iniciar_sesion, sesion_activa,
+                      obtener_conexion, obtener_usuario, cerrar_sesion,
+                      es_admin, puede_modificar_fecha_entrega)
+from inventario import obtener_inventario, complementar_refacciones
+from carga_excel import mostrar_modulo_carga
+from usuarios import mostrar_modulo_usuarios
+
+st.set_page_config(page_title='Refacciones Casanova', page_icon='🔧', layout='wide')
+st.markdown('''<style>
+.block-container {max-width: 1500px; padding-top: 2rem;}
+[data-testid="stMetric"] {border: 1px solid #dbe3ed; border-radius: 12px; padding: 14px;}
+[data-testid="stMetricLabel"] {white-space: normal;}
+@media(max-width: 600px) {.block-container {padding-left: 1rem; padding-right: 1rem;}}
+</style>''', unsafe_allow_html=True)
+
+MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
+ETIQUETAS = {'taller':'Taller','folio_ws':'Folio WS','serie':'Serie','placa':'Placa',
+ 'tipo_vehiculo':'Tipo de vehículo','marca':'Marca','linea':'Línea','version':'Versión',
+ 'modelo':'Modelo','area':'Área','actividad':'Actividad','refaccion':'Refacción',
+ 'cantidad':'Cantidad','comentarios':'Comentarios de origen','estatus_refaccion':'Estatus de origen',
+ 'persona_alta':'Persona Alta','fecha_alta':'Fecha de Alta','hora_alta':'Hora Alta',
+ 'codigo_refaccion':'Código de refacción','seguimiento':'Estatus de seguimiento',
+ 'comentarios_seguimiento':'Comentarios de seguimiento','fecha_estimada_entrega':'Fecha estimada de entrega',
+ 'activo_en_base':'En base','unidad_negocio_inventario':'Unidad de negocio (inventario)',
+ 'sucursal_inventario':'Sucursal (inventario)','placa_inventario':'Placa (inventario)'}
+COLUMNAS = list(ETIQUETAS)
+
+
+def consultar(tabla, columnas='*', activo=False):
+    # Paginación para no limitar la consulta a los primeros 1000 registros.
+    cliente = obtener_conexion()
+    filas = []
+    inicio = 0
+    while True:
+        q = cliente.table(tabla).select(columnas)
+        if activo:
+            q = q.eq('activo_en_base', True)
+        respuesta = q.order('id').range(inicio, inicio + 499).execute()
+        lote = respuesta.data or []
+        filas.extend(lote)
+        if not lote:
+            break
+        inicio += len(lote)
+    return pd.DataFrame(filas)
+
+
+def cargar_base(activo=True):
+    catalogo = consultar('catalogo_estatus')
+    base = consultar('refacciones_pendientes', activo=activo)
+    if not base.empty:
+        nombres = dict(zip(catalogo.get('id', []), catalogo.get('nombre', [])))
+        codigos = dict(zip(catalogo.get('id', []), catalogo.get('codigo', [])))
+        base['seguimiento'] = base['estatus_seguimiento_id'].map(nombres).fillna('Sin estatus')
+        base['codigo_seguimiento'] = base['estatus_seguimiento_id'].map(codigos).fillna('')
+    return base, catalogo
+
+
+def normalizar(valor):
+    return re.sub(r'[^A-Z0-9]', '', str(valor or '').upper())
+
+
+def exportar(df, nombre, key):
+    salida = df.copy()
+    for c in salida.columns:
+        if isinstance(salida[c].dtype, pd.DatetimeTZDtype):
+            salida[c] = salida[c].astype(str)
+        elif salida[c].dtype == 'object':
+            salida[c] = salida[c].map(lambda v: str(v) if isinstance(v, (dict,list)) else v)
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine='xlsxwriter', engine_kwargs={'options': {'strings_to_formulas':False,'strings_to_urls':False}}) as writer:
+        salida.to_excel(writer, index=False, sheet_name='Registros')
+        hoja = writer.sheets['Registros']
+        hoja.freeze_panes(1,0)
+        if len(salida.columns):
+            hoja.autofilter(0,0,len(salida),len(salida.columns)-1)
+            for i,c in enumerate(salida.columns):
+                hoja.set_column(i,i,min(45,max(15,len(str(c))+2)))
+    st.download_button('Descargar Excel', buffer.getvalue(), file_name=nombre+'.xlsx',
+                       mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', key=key)
+
+
+def vista(df):
+    return df[[c for c in COLUMNAS if c in df.columns]].rename(columns=ETIQUETAS)
+
+
+def dona(df, campo, titulo, colores=None):
+    conteo = df[campo].fillna('Sin dato').replace('', 'Sin dato').value_counts().rename_axis('categoria').reset_index(name='registros')
+    fig = px.pie(conteo, names='categoria', values='registros', hole=.66,
+                 color='categoria', color_discrete_map=colores or {},
+                 color_discrete_sequence=px.colors.qualitative.Safe)
+    fig.update_traces(textinfo='percent', hovertemplate='%{label}<br>%{value} registros (%{percent})<extra></extra>')
+    fig.update_layout(title=titulo, height=390, margin=dict(l=10,r=10,t=55,b=10),
+                      legend=dict(orientation='h', y=-.12),
+                      annotations=[dict(text=str(len(df)),x=.5,y=.5,showarrow=False,font=dict(size=26))])
+    st.plotly_chart(fig, use_container_width=True, config={'displayModeBar':False})
+
+
+def dashboard():
+    st.header('Dashboard general')
+    base, catalogo = cargar_base()
+    if base.empty:
+        st.info('Aún no hay refacciones activas en la base.')
+        return
+    base['mes'] = pd.to_datetime(base['fecha_alta'], errors='coerce').dt.strftime('%Y-%m')
+    def etiqueta_mes(m):
+        a, n = m.split('-')
+        return f'{MESES[int(n)-1]} {a}'
+    a,b = st.columns(2)
+    estados = a.multiselect('Estatus de seguimiento', sorted(base['seguimiento'].unique()), placeholder='Todos los estatus')
+    meses = b.multiselect('Mes de solicitud', sorted(base['mes'].dropna().unique(),reverse=True), format_func=etiqueta_mes, placeholder='Todos los meses')
+    if estados:
+        base = base[base['seguimiento'].isin(estados)]
+    if meses:
+        base = base[base['mes'].isin(meses)]
+    def distintos(c):
+        return base[c].dropna().astype(str).str.strip().replace('',pd.NA).nunique()
+    a,b = st.columns(2)
+    a.metric('Refacciones en seguimiento', len(base))
+    b.metric('Vehículos en seguimiento', distintos('serie'))
+    a,b = st.columns(2)
+    a.metric('En proceso de compra', int(base['codigo_seguimiento'].map(normalizar).eq('ENCOMPRA').sum()))
+    b.metric('Órdenes de servicio (WS)', distintos('folio_ws'))
+    if base.empty:
+        st.info('No hay coincidencias con los filtros seleccionados.')
+        return
+    colores = {}
+    if not catalogo.empty:
+        colores = {r['nombre']:r['color'] for r in catalogo.to_dict('records') if isinstance(r.get('color'),str) and re.fullmatch(r'#[0-9a-fA-F]{6}',r['color'])}
+    a,b = st.columns(2)
+    with a:
+        dona(base,'seguimiento','Estatus de seguimiento',colores)
+    with b:
+        dona(base,'taller','Refacciones por taller')
+    exportar(vista(base),'Dashboard_Refacciones','export_dashboard')
+
+
+def editar(registro, catalogo):
+    st.subheader('Actualizar seguimiento')
+    actual = registro.get('estatus_seguimiento_id')
+    opciones = catalogo[catalogo['activo'].eq(True) | catalogo['id'].eq(actual)].sort_values('orden') if not catalogo.empty else catalogo
+    if opciones.empty:
+        st.warning('No hay estatus disponibles.')
+        return
+    nombres = dict(zip(opciones['id'],opciones['nombre']))
+    ids = list(nombres)
+    permiso = puede_modificar_fecha_entrega()
+    fecha = pd.to_datetime(registro.get('fecha_estimada_entrega'),errors='coerce')
+    fecha = None if pd.isna(fecha) else fecha.date()
+    with st.form('editar_'+str(registro['id'])):
+        estatus = st.selectbox('Estatus de seguimiento',ids,index=ids.index(actual) if actual in ids else None,format_func=lambda x:nombres[x])
+        comentarios = st.text_area('Comentarios de seguimiento',value=registro.get('comentarios_seguimiento') or '')
+        entrega = st.date_input('Fecha estimada de entrega',value=fecha,disabled=not permiso,format='DD/MM/YYYY',min_value=date(1900,1,1),max_value=date(2100,12,31))
+        if not permiso:
+            st.caption('Fecha editable únicamente por Adquisiciones y Admin.')
+        guardar = st.form_submit_button('Guardar seguimiento',type='primary')
+    if guardar:
+        if not sesion_activa():
+            st.error('La sesión ya no está activa.')
+            return
+        if estatus is None:
+            st.warning('Selecciona un estatus.')
+            return
+        cambios = {}
+        if estatus != actual:
+            cambios['estatus_seguimiento_id'] = int(estatus)
+        if comentarios != (registro.get('comentarios_seguimiento') or ''):
+            cambios['comentarios_seguimiento'] = comentarios
+        if permiso and puede_modificar_fecha_entrega() and entrega != fecha:
+            cambios['fecha_estimada_entrega'] = entrega.isoformat() if entrega else None
+        if not cambios:
+            st.info('No hay cambios para guardar.')
+            return
+        try:
+            resultado = obtener_conexion().table('refacciones_pendientes').update(cambios).eq('id',registro['id']).eq('activo_en_base',True).execute()
+            if not resultado.data:
+                st.warning('No se confirmó la actualización. Verifica el registro y los permisos.')
+                return
+            st.session_state['aviso_seguimiento'] = 'Seguimiento actualizado correctamente.'
+            st.rerun()
+        except Exception:
+            st.error('No fue posible guardar el seguimiento. Verifica los permisos y la conexión.')
+
+
+def refacciones():
+    st.header('Consulta de refacciones')
+    if 'aviso_seguimiento' in st.session_state:
+        st.success(st.session_state.pop('aviso_seguimiento'))
+    base,catalogo = cargar_base()
+    if base.empty:
+        st.info('No hay refacciones activas.')
+        return
+    texto = st.text_input('Buscar por WS, placa o serie',placeholder='Escribe una WS, placa o parte de la serie')
+    termino = normalizar(texto)
+    if termino:
+        mascara = pd.Series(False,index=base.index)
+        for campo in ['folio_ws','placa','serie']:
+            mascara |= base[campo].fillna('').map(normalizar).str.contains(termino,regex=False)
+        base = base[mascara].copy()
+    st.caption(f'{len(base):,} refacciones encontradas')
+    if base.empty:
+        return
+    if st.checkbox('Complementar con inventario vehicular'):
+        forzar = st.button('Actualizar inventario')
+        inventario,mensaje,ok = obtener_inventario(forzar=forzar)
+        if ok:
+            base = complementar_refacciones(base,inventario)
+            st.caption(mensaje)
+        else:
+            st.warning(mensaje)
+    st.dataframe(vista(base),hide_index=True,use_container_width=True)
+    exportar(vista(base),'Refacciones_en_seguimiento','export_refacciones')
+    registros = {r['id']:r for r in base.to_dict('records')}
+    seleccionado = st.selectbox('Selecciona la refacción a actualizar',list(registros),index=None,
+        format_func=lambda i: f"{registros[i]['folio_ws']} | {registros[i]['refaccion']} | {registros[i]['fecha_alta']} {registros[i]['hora_alta']}",placeholder='Selecciona un registro')
+    if seleccionado is not None:
+        editar(registros[seleccionado],catalogo)
+
+
+def fechas_locales(df, campo):
+    if campo in df:
+        df[campo] = pd.to_datetime(df[campo],utc=True,errors='coerce').dt.tz_convert('America/Mexico_City').dt.strftime('%d/%m/%Y %H:%M:%S')
+    return df
+
+
+def historico_refacciones():
+    st.header('Histórico de refacciones')
+    base,_ = cargar_base(activo=False)
+    hist = consultar('historial_refacciones')
+    if not hist.empty:
+        if not base.empty:
+            datos = base[['id','folio_ws','serie','placa','refaccion']].rename(columns={'id':'refaccion_id'})
+            hist = hist.merge(datos,on='refaccion_id',how='left')
+        hist = hist.sort_values('fecha_movimiento',ascending=False)
+        hist = fechas_locales(hist,'fecha_movimiento')
+        columnas = ['fecha_movimiento','usuario_nombre','tipo_movimiento','folio_ws','serie','placa','refaccion','estatus_anterior','estatus_nuevo','comentarios_anteriores','comentarios_nuevos','fecha_entrega_anterior','fecha_entrega_nueva','activo_anterior','activo_nuevo']
+        visible = hist[[c for c in columnas if c in hist]].rename(columns={**ETIQUETAS,'fecha_movimiento':'Fecha de movimiento','usuario_nombre':'Usuario','tipo_movimiento':'Movimiento'})
+        st.dataframe(visible,hide_index=True,use_container_width=True)
+        exportar(hist,'Historial_refacciones','export_historial')
+    else:
+        st.info('No hay movimientos registrados.')
+    st.subheader('Refacciones fuera de la base actual')
+    if not base.empty:
+        fuera = base[base['activo_en_base'].eq(False)]
+        st.dataframe(vista(fuera),hide_index=True,use_container_width=True)
+        exportar(vista(fuera),'Refacciones_fuera_de_base','export_fuera')
+
+
+def historico_cargas():
+    st.header('Histórico de cargas')
+    hist = consultar('historial_cargas')
+    if hist.empty:
+        st.info('No hay cargas registradas.')
+        return
+    usuarios = consultar('usuarios','id,nombre')
+    if not usuarios.empty:
+        hist['usuario'] = hist['usuario_id'].map(dict(zip(usuarios['id'],usuarios['nombre']))).fillna(hist['usuario_id'])
+    else:
+        hist['usuario'] = hist['usuario_id']
+    hist = fechas_locales(hist.sort_values('fecha_carga',ascending=False),'fecha_carga')
+    visible = hist.drop(columns=['id','usuario_id'],errors='ignore')
+    st.dataframe(visible,hide_index=True,use_container_width=True)
+    exportar(visible,'Historial_cargas','export_cargas')
+
+
+def login():
+    st.title('🔧 Refacciones Casanova')
+    st.caption('Control y seguimiento de refacciones')
+    with st.form('login'):
+        usuario = st.text_input('Usuario')
+        password = st.text_input('Contraseña',type='password')
+        entrar = st.form_submit_button('Iniciar sesión',type='primary')
+    if entrar:
+        ok,mensaje = iniciar_sesion(usuario,password)
+        if ok:
+            st.rerun()
+        else:
+            st.error(mensaje)
+
+
+def main():
+    inicializar_sesion()
+    if not sesion_activa():
+        login()
+        return
+    usuario = obtener_usuario()
+    st.title('🔧 Refacciones Casanova')
+    st.caption('Control y seguimiento de refacciones')
+    modulos = {'Dashboard':dashboard,'Refacciones':refacciones,'Cargar Excel':mostrar_modulo_carga,
+               'Histórico de refacciones':historico_refacciones,'Histórico de cargas':historico_cargas}
+    if es_admin():
+        modulos['Contraseñas'] = mostrar_modulo_usuarios
+    with st.sidebar:
+        st.subheader('Menú principal')
+        st.write(usuario.get('nombre') or usuario.get('nombre_usuario'))
+        st.caption(str(usuario.get('area') or ''))
+        modulo = st.radio('Navegación',list(modulos),label_visibility='collapsed')
+        if st.button('Cerrar sesión',use_container_width=True):
+            cerrar_sesion()
+            st.rerun()
+    try:
+        modulos[modulo]()
+    except Exception:
+        st.error('No fue posible completar la consulta. Verifica la conexión, la configuración y los permisos de Supabase.')
+
+
+if __name__ == '__main__':
+    main()
