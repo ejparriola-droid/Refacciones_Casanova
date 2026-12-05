@@ -98,29 +98,11 @@ def validar_password(password, confirmacion):
 
         return False, "Ingresa una contraseña."
 
-    if len(password) < 10:
+    if len(password) < 8:
 
         return False, (
             "La contraseña debe contener "
-            "al menos 10 caracteres."
-        )
-
-    if not any(c.isupper() for c in password):
-
-        return False, (
-            "Incluye al menos una letra mayúscula."
-        )
-
-    if not any(c.islower() for c in password):
-
-        return False, (
-            "Incluye al menos una letra minúscula."
-        )
-
-    if not any(c.isdigit() for c in password):
-
-        return False, (
-            "Incluye al menos un número."
+            "al menos 8 caracteres."
         )
 
     if password != confirmacion:
@@ -297,8 +279,8 @@ def mostrar_modulo_usuarios():
         )
 
         st.caption(
-            "Mínimo 10 caracteres, una mayúscula, "
-            "una minúscula y un número."
+            "La contraseña debe contener "
+            "al menos 8 caracteres."
         )
 
         confirmar = st.checkbox(
