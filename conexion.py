@@ -1,5 +1,6 @@
 
 import streamlit as st
+import logging
 from supabase import create_client
 from supabase.lib.client_options import ClientOptions
 
@@ -7,7 +8,54 @@ from supabase.lib.client_options import ClientOptions
 # =====================================================
 # REFACCIONES CASANOVA
 # CONEXION Y AUTENTICACION
+# VERSION CON DIAGNOSTICO
 # =====================================================
+
+logger = logging.getLogger("refacciones.conexion")
+logger.setLevel(logging.INFO)
+
+
+def registrar_error(etapa, error):
+
+    tipo = type(error).__name__
+
+    codigo = getattr(error, "code", None)
+
+    # Solo registrar codigos conocidos y seguros.
+    codigos_seguros = {
+        "invalid_credentials",
+        "email_not_confirmed",
+        "user_not_found",
+        "user_banned",
+        "over_request_rate_limit",
+        "unexpected_failure",
+        "42501",
+        "42P17",
+        "PGRST301",
+        "PGRST302"
+    }
+
+    if isinstance(codigo, str) and codigo in codigos_seguros:
+        codigo_seguro = codigo
+    else:
+        codigo_seguro = "No identificado"
+
+    estado = getattr(error, "status", None)
+
+    if not isinstance(estado, int):
+        estado = getattr(error, "status_code", None)
+
+    if not isinstance(estado, int):
+        estado = "No disponible"
+
+    logger.error(
+        "[DIAGNOSTICO] Etapa: %s | Tipo: %s | "
+        "Codigo: %s | HTTP: %s",
+        etapa,
+        tipo,
+        codigo_seguro,
+        estado
+    )
 
 
 # =====================================================
@@ -16,14 +64,58 @@ from supabase.lib.client_options import ClientOptions
 
 def crear_conexion():
 
-    return create_client(
-        st.secrets["SUPABASE_URL"],
-        st.secrets["SUPABASE_KEY"],
+    logger.info(
+        "[DIAGNOSTICO] Verificando Secrets de Streamlit"
+    )
+
+    url = st.secrets["SUPABASE_URL"]
+    key = st.secrets["SUPABASE_KEY"]
+
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("SUPABASE_URL no configurada")
+
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError("SUPABASE_KEY no configurada")
+
+    url = url.strip()
+    key = key.strip()
+
+    if not url.startswith("https://"):
+        raise ValueError("Formato de URL incorrecto")
+
+    logger.info(
+        "[DIAGNOSTICO] Secrets encontrados"
+    )
+
+    if key.startswith("sb_publishable_"):
+        logger.info(
+            "[DIAGNOSTICO] Tipo de clave: Publishable"
+        )
+
+    elif key.startswith("eyJ"):
+        logger.info(
+            "[DIAGNOSTICO] Tipo de clave: JWT Legacy"
+        )
+
+    else:
+        logger.warning(
+            "[DIAGNOSTICO] Formato de clave no reconocido"
+        )
+
+    cliente = create_client(
+        url,
+        key,
         options=ClientOptions(
             auto_refresh_token=True,
             persist_session=False
         )
     )
+
+    logger.info(
+        "[DIAGNOSTICO] Cliente Supabase creado"
+    )
+
+    return cliente
 
 
 def obtener_conexion():
@@ -75,10 +167,21 @@ def iniciar_sesion(nombre_usuario, password):
     correo = f"{nombre_usuario}@refacciones.example"
 
     cliente = None
+    etapa = "Creacion de conexion"
+
+    logger.info(
+        "[DIAGNOSTICO] Iniciando proceso de autenticacion"
+    )
 
     try:
 
         cliente = crear_conexion()
+
+        etapa = "Autenticacion Supabase Auth"
+
+        logger.info(
+            "[DIAGNOSTICO] Enviando solicitud de autenticacion"
+        )
 
         respuesta = cliente.auth.sign_in_with_password({
             "email": correo,
@@ -87,9 +190,23 @@ def iniciar_sesion(nombre_usuario, password):
 
         if not respuesta.user:
 
+            logger.warning(
+                "[DIAGNOSTICO] Auth no devolvio usuario"
+            )
+
             return False, "Usuario o contraseña incorrectos."
 
+        logger.info(
+            "[DIAGNOSTICO] Autenticacion correcta"
+        )
+
         usuario_id = respuesta.user.id
+
+        etapa = "Consulta de perfil en tabla usuarios"
+
+        logger.info(
+            "[DIAGNOSTICO] Consultando perfil del usuario"
+        )
 
         resultado = (
             cliente.table("usuarios")
@@ -105,6 +222,11 @@ def iniciar_sesion(nombre_usuario, password):
 
         if not resultado.data:
 
+            logger.warning(
+                "[DIAGNOSTICO] Perfil no encontrado "
+                "o acceso restringido por RLS"
+            )
+
             cliente.auth.sign_out()
 
             return False, (
@@ -113,6 +235,8 @@ def iniciar_sesion(nombre_usuario, password):
             )
 
         perfil = resultado.data[0]
+
+        etapa = "Registro de sesion en Streamlit"
 
         st.session_state["supabase"] = cliente
         st.session_state["usuario_id"] = perfil["id"]
@@ -123,9 +247,15 @@ def iniciar_sesion(nombre_usuario, password):
         st.session_state["rol"] = perfil["rol"]
         st.session_state["autenticado"] = True
 
+        logger.info(
+            "[DIAGNOSTICO] Inicio de sesion completado"
+        )
+
         return True, "Inicio de sesión correcto."
 
-    except Exception:
+    except Exception as error:
+
+        registrar_error(etapa, error)
 
         if cliente is not None:
 
@@ -150,9 +280,13 @@ def sesion_activa():
 
         return False
 
+    etapa = "Validacion de sesion"
+
     try:
 
         cliente = obtener_conexion()
+
+        etapa = "Validacion de usuario autenticado"
 
         respuesta = cliente.auth.get_user()
 
@@ -165,6 +299,8 @@ def sesion_activa():
 
             cerrar_sesion()
             return False
+
+        etapa = "Validacion de perfil activo"
 
         resultado = (
             cliente.table("usuarios")
@@ -190,7 +326,9 @@ def sesion_activa():
 
         return True
 
-    except Exception:
+    except Exception as error:
+
+        registrar_error(etapa, error)
 
         return False
 
