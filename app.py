@@ -27,6 +27,18 @@ st.markdown('''<style>
 .inventario-sub {font-size:.95rem; margin-top:5px; opacity:.85;}
 @media(max-width:1000px) {.inventario-grid {grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:480px) {.inventario-grid {grid-template-columns:1fr;}}
+
+.vehiculo-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:8px 0 20px;}
+.vehiculo-card {border:1px solid #dbe3ed;border-radius:14px;overflow:hidden;background:#fff;color:#192F59;min-width:0;box-shadow:0 3px 10px #192f590d;}
+.vehiculo-head {background:#192F59;color:#fff;padding:12px 18px;font-size:.85rem;font-weight:600;letter-spacing:.04em;}
+.vehiculo-body {padding:16px 18px;display:flex;flex-direction:column;gap:10px;}
+.vehiculo-label {font-size:.78rem;color:#596b82;font-weight:500;}
+.vehiculo-vin {font-family:monospace;font-size:clamp(1rem,2vw,1.35rem);font-weight:700;overflow-wrap:anywhere;}
+.vehiculo-placa {background:#f0f4f8;border:1px solid #aebed0;border-radius:8px;padding:6px 16px;font-size:1.5rem;font-weight:750;letter-spacing:.08em;align-self:flex-start;overflow-wrap:anywhere;max-width:100%;}
+.vehiculo-marca {font-size:1.65rem;font-weight:750;overflow-wrap:anywhere;}
+.vehiculo-detalle {display:grid;grid-template-columns:1fr 1fr;gap:12px;border-top:1px solid #dbe3ed;padding-top:10px;}
+.vehiculo-dato {font-size:1.2rem;font-weight:650;overflow-wrap:anywhere;}
+@media(max-width:700px) {.vehiculo-grid {grid-template-columns:1fr;}}
 </style>''', unsafe_allow_html=True)
 
 MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
@@ -216,15 +228,32 @@ def mostrar_tarjetas_inventario(base, inventario):
     def valor(campo):
         dato = vehiculo.get(campo)
         return escape(str(dato).strip()) if pd.notna(dato) and str(dato).strip() else 'Sin dato'
-    st.subheader('Información del inventario vehicular')
-    st.caption(f'Serie: {serie}')
-    tarjetas = []
-    for etiqueta, campo in [('Unidad de negocio','unidad_negocio'),
-                            ('Nombre cliente','nombre_cliente'), ('Almacén','almacen'),
-                            ('Estatus / Subestatus','estatus')]:
-        sub = f'<div class="inventario-sub">{valor("subestatus")}</div>' if campo == 'estatus' else ''
-        tarjetas.append(f'<div class="inventario-card"><div class="inventario-label">{etiqueta}</div><div class="inventario-value">{valor(campo)}</div>{sub}</div>')
-    st.markdown('<div class="inventario-grid">' + ''.join(tarjetas) + '</div>', unsafe_allow_html=True)
+    def mostrar_grupo(titulo, campos):
+        st.subheader(titulo)
+        tarjetas = []
+        for etiqueta, campo in campos:
+            sub = f'<div class="inventario-sub">{valor("subestatus")}</div>' if campo == 'estatus' else ''
+            tarjetas.append(f'<div class="inventario-card"><div class="inventario-label">{etiqueta}</div><div class="inventario-value">{valor(campo)}</div>{sub}</div>')
+        st.markdown('<div class="inventario-grid">' + ''.join(tarjetas) + '</div>', unsafe_allow_html=True)
+
+    st.subheader('Datos del vehículo')
+    st.markdown(
+        f'<div class="vehiculo-grid">'
+        f'<div class="vehiculo-card"><div class="vehiculo-head">IDENTIFICACIÓN VEHICULAR</div>'
+        f'<div class="vehiculo-body"><div><div class="vehiculo-label">Serie (VIN)</div>'
+        f'<div class="vehiculo-vin">{valor("serie")}</div></div>'
+        f'<div class="vehiculo-label">Placa</div><div class="vehiculo-placa">{valor("placa")}</div></div></div>'
+        f'<div class="vehiculo-card"><div class="vehiculo-head">CARACTERÍSTICAS DEL VEHÍCULO</div>'
+        f'<div class="vehiculo-body"><div><div class="vehiculo-label">Marca</div>'
+        f'<div class="vehiculo-marca">{valor("marca")}</div></div>'
+        f'<div class="vehiculo-detalle"><div><div class="vehiculo-label">Línea</div>'
+        f'<div class="vehiculo-dato">{valor("linea")}</div></div>'
+        f'<div><div class="vehiculo-label">Modelo</div><div class="vehiculo-dato">{valor("modelo")}</div></div>'
+        f'</div></div></div></div>', unsafe_allow_html=True
+    )
+    mostrar_grupo('Información del inventario vehicular', [('Unidad de negocio','unidad_negocio'),
+                  ('Nombre cliente','nombre_cliente'), ('Almacén','almacen'),
+                  ('Estatus / Subestatus','estatus')])
 
 
 def refacciones():
@@ -262,7 +291,8 @@ def refacciones():
             mostrar_tarjetas_inventario(base, inventario)
         else:
             st.warning(mensaje)
-    st.dataframe(vista(base),hide_index=True,use_container_width=True)
+    ocultas = ['serie','placa','tipo_vehiculo','marca','linea','version','modelo']
+    st.dataframe(vista(base.drop(columns=ocultas, errors='ignore')),hide_index=True,use_container_width=True)
     exportar(vista(base),'Refacciones_en_seguimiento','export_refacciones')
     registros = {r['id']:r for r in base.to_dict('records')}
     seleccionado = st.selectbox('Selecciona la refacción a actualizar',list(registros),index=None,
