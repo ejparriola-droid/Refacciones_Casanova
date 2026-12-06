@@ -292,7 +292,9 @@ def refacciones():
             mostrar_tarjetas_inventario(base, inventario)
         else:
             st.warning(mensaje)
-    ocultas = ['serie','placa','tipo_vehiculo','marca','linea','version','modelo']
+    ocultas = ['serie','placa','tipo_vehiculo','marca','linea','version','modelo',
+               'actividad','estatus_refaccion','persona_alta','fecha_alta',
+               'hora_alta','codigo_refaccion']
     st.dataframe(vista(base.drop(columns=ocultas, errors='ignore')),hide_index=True,use_container_width=True)
     exportar(vista(base),'Refacciones_en_seguimiento','export_refacciones')
     registros = {r['id']:r for r in base.to_dict('records')}
