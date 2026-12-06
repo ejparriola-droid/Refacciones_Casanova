@@ -295,8 +295,16 @@ def refacciones():
     st.dataframe(vista(base.drop(columns=ocultas, errors='ignore')),hide_index=True,use_container_width=True)
     exportar(vista(base),'Refacciones_en_seguimiento','export_refacciones')
     registros = {r['id']:r for r in base.to_dict('records')}
+    def etiqueta_refaccion(i):
+        r = registros[i]
+        comentario = r.get('comentarios')
+        comentario = '' if pd.isna(comentario) else ' '.join(str(comentario).split())
+        return (f"{r['folio_ws']} | {r['refaccion']} | "
+                f"{comentario or 'Sin comentarios de origen'} | "
+                f"{r['fecha_alta']} {r['hora_alta']}")
+
     seleccionado = st.selectbox('Selecciona la refacción a actualizar',list(registros),index=None,
-        format_func=lambda i: f"{registros[i]['folio_ws']} | {registros[i]['refaccion']} | {registros[i]['fecha_alta']} {registros[i]['hora_alta']}",placeholder='Selecciona un registro')
+        format_func=etiqueta_refaccion,placeholder='Selecciona un registro')
     if seleccionado is not None:
         editar(registros[seleccionado],catalogo)
 
