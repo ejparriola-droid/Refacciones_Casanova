@@ -36,6 +36,10 @@ def descargar_inventario(url):
 
 EQUIVALENCIAS = {
     'serie': ['SERIE', 'VIN', 'NUMERO_DE_SERIE', 'NUMERO_SERIE', 'NO_SERIE'],
+    'placa': ['PLACAS', 'PLACA', 'MATRICULA'],
+    'marca': ['MARCA'],
+    'linea': ['LINEA', 'SUBMARCA'],
+    'modelo': ['MODELO', 'ANO_MODELO'],
     'unidad_negocio': ['UNIDAD_DE_NEGOCIO', 'UNIDAD_NEGOCIO', 'UNIDAD_NEGOCIO_ACTUAL'],
     'nombre_cliente': ['NOMBRE_CLIENTE', 'NOMBRE_DEL_CLIENTE', 'CLIENTE'],
     'almacen': ['ALMACEN'],
