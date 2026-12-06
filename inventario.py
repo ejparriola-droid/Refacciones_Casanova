@@ -207,8 +207,9 @@ def preparar_inventario(df):
     return resultado, series_duplicadas
 
 
+
 # =====================================================
-# 5. OBTENER INVENTARIO VEHICULAR
+# 5. OBTENER INVENTARIO VEHICULAR - DIAGNOSTICO
 # =====================================================
 
 def obtener_inventario(forzar=False):
@@ -225,14 +226,29 @@ def obtener_inventario(forzar=False):
         "sucursal"
     ]
 
+    etapa = "CONFIGURACION"
+
     try:
 
         url = st.secrets["INVENTARIO_URL"]
 
+        if not isinstance(url, str) or not url.strip():
+            raise ValueError("URL no configurada")
+
+        url = url.strip()
+
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("Formato de URL incorrecto")
+
         if forzar:
+            etapa = "CACHE"
             descargar_inventario.clear(url)
 
+        etapa = "DESCARGA / EXCEL"
+
         df = descargar_inventario(url)
+
+        etapa = "COLUMNAS"
 
         inventario, duplicados = preparar_inventario(df)
 
@@ -250,14 +266,55 @@ def obtener_inventario(forzar=False):
 
         return inventario, mensaje, True
 
-    except Exception:
+    except requests.exceptions.Timeout:
 
-        return (
-            pd.DataFrame(columns=columnas),
-            "No fue posible consultar el inventario "
-            "vehicular. Las refacciones siguen disponibles.",
-            False
+        diagnostico = (
+            "TIMEOUT: La API no respondió dentro "
+            "del tiempo de espera."
         )
+
+    except requests.exceptions.HTTPError as error:
+
+        codigo = (
+            error.response.status_code
+            if error.response is not None
+            else "Desconocido"
+        )
+
+        diagnostico = (
+            f"HTTP: El servidor respondió "
+            f"con código {codigo}."
+        )
+
+    except requests.exceptions.ConnectionError:
+
+        diagnostico = (
+            "CONEXION: Streamlit no pudo establecer "
+            "comunicación con el servidor del inventario."
+        )
+
+    except requests.exceptions.RequestException:
+
+        diagnostico = (
+            "SOLICITUD: Error durante la petición HTTP."
+        )
+
+    except Exception as error:
+
+        diagnostico = (
+            f"{etapa}: "
+            f"{type(error).__name__}"
+        )
+
+    return (
+        pd.DataFrame(columns=columnas),
+        (
+            "No fue posible consultar el inventario "
+            "vehicular. Las refacciones siguen disponibles. "
+            f"Diagnóstico: {diagnostico}"
+        ),
+        False
+    )
 
 
 # =====================================================
