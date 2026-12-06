@@ -294,9 +294,31 @@ def refacciones():
             st.warning(mensaje)
     ocultas = ['serie','placa','tipo_vehiculo','marca','linea','version','modelo',
                'actividad','estatus_refaccion','persona_alta','fecha_alta',
-               'hora_alta','codigo_refaccion']
-    st.dataframe(vista(base.drop(columns=ocultas, errors='ignore')),hide_index=True,use_container_width=True)
-    exportar(vista(base),'Refacciones_en_seguimiento','export_refacciones')
+               'hora_alta','codigo_refaccion','activo_en_base']
+    visible = vista(base.drop(columns=ocultas, errors='ignore'))
+    descargable = vista(base)
+    # El historial es consultable por todos los usuarios activos; los perfiles
+    # de otros usuarios no necesariamente son visibles por las políticas RLS.
+    nombres = {}
+    if base['usuario_modificacion'].notna().any():
+        try:
+            historial = consultar('historial_refacciones',
+                                  'id,usuario_id,usuario_nombre,tipo_movimiento')
+            if not historial.empty:
+                historial = historial[historial['tipo_movimiento'].eq('SEGUIMIENTO')]
+                historial = historial.dropna(subset=['usuario_id','usuario_nombre'])
+                nombres = dict(zip(historial['usuario_id'], historial['usuario_nombre']))
+        except Exception:
+            st.warning('No fue posible consultar los nombres del historial de seguimiento.')
+    autores = base['usuario_modificacion'].map(nombres)
+    autores = autores.fillna('Usuario no disponible').where(base['usuario_modificacion'].notna(), '—')
+    fechas = pd.to_datetime(base['ultima_modificacion'], utc=True, errors='coerce', format='mixed')
+    fechas = fechas.dt.tz_convert('America/Mexico_City').dt.strftime('%d/%m/%Y %H:%M:%S').fillna('—')
+    for tabla in (visible, descargable):
+        tabla['Última actualización por'] = autores
+        tabla['Fecha y hora de actualización'] = fechas
+    st.dataframe(visible,hide_index=True,use_container_width=True)
+    exportar(descargable,'Refacciones_en_seguimiento','export_refacciones')
     registros = {r['id']:r for r in base.to_dict('records')}
     def etiqueta_refaccion(i):
         r = registros[i]
