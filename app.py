@@ -203,6 +203,7 @@ def editar(registro, catalogo):
                 st.warning('No se confirmó la actualización. Verifica el registro y los permisos.')
                 return
             st.session_state['aviso_seguimiento'] = 'Seguimiento actualizado correctamente.'
+            st.session_state['limpiar_selector_refaccion'] = True
             st.rerun()
         except Exception:
             st.error('No fue posible guardar el seguimiento. Verifica los permisos y la conexión.')
@@ -303,8 +304,11 @@ def refacciones():
                 f"{comentario or 'Sin comentarios de origen'} | "
                 f"{r['fecha_alta']} {r['hora_alta']}")
 
+    if st.session_state.pop('limpiar_selector_refaccion', False):
+        st.session_state['selector_refaccion_seguimiento'] = None
     seleccionado = st.selectbox('Selecciona la refacción a actualizar',list(registros),index=None,
-        format_func=etiqueta_refaccion,placeholder='Selecciona un registro')
+        format_func=etiqueta_refaccion,placeholder='Selecciona un registro',
+        key='selector_refaccion_seguimiento')
     if seleccionado is not None:
         editar(registros[seleccionado],catalogo)
 
