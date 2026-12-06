@@ -395,6 +395,9 @@ def fechas_locales(df, campo):
 
 
 def historico_refacciones():
+    if not sesion_activa() or not es_admin():
+        st.error('Acceso exclusivo del administrador.')
+        return
     st.header('Histórico de refacciones')
     base,_ = cargar_base(activo=False)
     hist = consultar('historial_refacciones')
@@ -418,6 +421,9 @@ def historico_refacciones():
 
 
 def historico_cargas():
+    if not sesion_activa() or not es_admin():
+        st.error('Acceso exclusivo del administrador.')
+        return
     st.header('Histórico de cargas')
     hist = consultar('historial_cargas')
     if hist.empty:
@@ -457,10 +463,11 @@ def main():
     usuario = obtener_usuario()
     st.title('🔧 Refacciones Casanova')
     st.caption('Control y seguimiento de refacciones')
-    modulos = {'Dashboard':dashboard,'Refacciones':refacciones,'Cargar Excel':mostrar_modulo_carga,
-               'Histórico de refacciones':historico_refacciones,'Histórico de cargas':historico_cargas}
+    modulos = {'Dashboard':dashboard,'Refacciones':refacciones,'Cargar Excel':mostrar_modulo_carga}
     if es_admin():
-        modulos['Contraseñas'] = mostrar_modulo_usuarios
+        modulos['Histórico de refacciones'] = historico_refacciones
+        modulos['Histórico de cargas'] = historico_cargas
+        modulos['Administración de usuarios'] = mostrar_modulo_usuarios
     with st.sidebar:
         st.subheader('Menú principal')
         st.write(usuario.get('nombre') or usuario.get('nombre_usuario'))
