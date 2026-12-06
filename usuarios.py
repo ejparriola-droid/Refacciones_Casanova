@@ -46,11 +46,14 @@ def obtener_conexion_admin():
 
     validar_administrador()
 
+    for clave in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"):
+        if clave not in st.secrets or not str(st.secrets[clave]).strip():
+            raise KeyError(clave)
     return create_client(
 
-        st.secrets["SUPABASE_URL"],
+        st.secrets["SUPABASE_URL"].strip(),
 
-        st.secrets["SUPABASE_SERVICE_ROLE_KEY"],
+        st.secrets["SUPABASE_SERVICE_ROLE_KEY"].strip(),
 
         options=ClientOptions(
             auto_refresh_token=False,
@@ -68,24 +71,10 @@ def consultar_usuarios(solo_activos=True):
 
     cliente = obtener_conexion_admin()
 
-    respuesta = (
-
-        cliente.table("usuarios")
-
-        .select(
-            "id,nombre,nombre_usuario,"
-            "area,rol,activo"
-        )
-
-        .eq("activo", True)
-
-        .order("nombre")
-
-        .execute()
-
-    )
-
-    return [u for u in (respuesta.data or []) if u["activo"] or not solo_activos]
+    consulta = cliente.table("usuarios").select("id,nombre,nombre_usuario,area,rol,activo")
+    if solo_activos:
+        consulta = consulta.eq("activo", True)
+    return consulta.order("nombre").execute().data or []
 
 
 # =====================================================
@@ -264,7 +253,18 @@ def mostrar_modulo_usuarios():
     st.caption('Función exclusiva del administrador.')
     if 'mensaje_admin_usuarios' in st.session_state:
         st.success(st.session_state.pop('mensaje_admin_usuarios'))
-    usuarios = consultar_usuarios(False)
+    try:
+        usuarios = consultar_usuarios(False)
+    except Exception as error:
+        tipo = type(error).__name__
+        codigo = getattr(error, "code", None)
+        estado = getattr(error, "status", None) or getattr(error, "status_code", None)
+        if isinstance(error, KeyError) and error.args and error.args[0] in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"):
+            st.error(f"Falta configurar el Secret: {error.args[0]}")
+        else:
+            st.error("No fue posible consultar los usuarios.")
+        st.caption(f"Diagnóstico: {tipo} | Código: {codigo if isinstance(codigo, str) and re.fullmatch(r'[A-Za-z0-9_]{1,60}', codigo) else 'No disponible'} | HTTP: {estado if isinstance(estado, int) else 'No disponible'}")
+        return
     crear, gestionar, claves = st.tabs(['Crear usuario', 'Gestionar usuarios', 'Contraseñas'])
     with crear:
         with st.form('alta_usuario', clear_on_submit=True):
