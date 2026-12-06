@@ -4,7 +4,7 @@ from io import BytesIO
 from datetime import date
 
 import pandas as pd
-import plotly.express as px
+from streamlit_echarts import st_echarts
 import streamlit as st
 
 from conexion import (inicializar_sesion, iniciar_sesion, sesion_activa,
@@ -110,18 +110,6 @@ def vista(df):
     return df[[c for c in COLUMNAS if c in df.columns]].rename(columns=ETIQUETAS)
 
 
-def dona(df, campo, titulo, colores=None):
-    conteo = df[campo].fillna('Sin dato').replace('', 'Sin dato').value_counts().rename_axis('categoria').reset_index(name='registros')
-    fig = px.pie(conteo, names='categoria', values='registros', hole=.66,
-                 color='categoria', color_discrete_map=colores or {},
-                 color_discrete_sequence=px.colors.qualitative.Safe)
-    fig.update_traces(textinfo='percent', hovertemplate='%{label}<br>%{value} registros (%{percent})<extra></extra>')
-    fig.update_layout(title=titulo, height=390, margin=dict(l=10,r=10,t=55,b=10),
-                      legend=dict(orientation='h', y=-.12),
-                      annotations=[dict(text=str(len(df)),x=.5,y=.5,showarrow=False,font=dict(size=26))])
-    st.plotly_chart(fig, use_container_width=True, config={'displayModeBar':False})
-
-
 def dashboard():
     st.header('Dashboard general')
     base, catalogo = cargar_base()
@@ -129,35 +117,89 @@ def dashboard():
         st.info('Aún no hay refacciones activas en la base.')
         return
     base['mes'] = pd.to_datetime(base['fecha_alta'], errors='coerce').dt.strftime('%Y-%m')
+    pref = 'dash_barras_'
+    st.session_state.setdefault(pref+'seleccion', None)
+    st.session_state.setdefault(pref+'revision', 0)
+
+    def limpiar_seleccion():
+        st.session_state[pref+'seleccion'] = None
+        st.session_state[pref+'revision'] += 1
+
+    def restablecer():
+        limpiar_seleccion()
+        st.session_state[pref+'estados'] = []
+        st.session_state[pref+'meses'] = []
+
     def etiqueta_mes(m):
         a, n = m.split('-')
         return f'{MESES[int(n)-1]} {a}'
+
     a,b = st.columns(2)
-    estados = a.multiselect('Estatus de seguimiento', sorted(base['seguimiento'].unique()), placeholder='Todos los estatus')
-    meses = b.multiselect('Mes de solicitud', sorted(base['mes'].dropna().unique(),reverse=True), format_func=etiqueta_mes, placeholder='Todos los meses')
-    if estados:
-        base = base[base['seguimiento'].isin(estados)]
+    estados = a.multiselect('Estatus de seguimiento', sorted(base['seguimiento'].unique()),
+        placeholder='Todos los estatus', key=pref+'estados', on_change=limpiar_seleccion)
+    meses = b.multiselect('Mes de solicitud', sorted(base['mes'].dropna().unique(), reverse=True),
+        format_func=etiqueta_mes, placeholder='Todos los meses', key=pref+'meses', on_change=limpiar_seleccion)
+    st.button('Restablecer filtros', key=pref+'reset', on_click=restablecer)
+    universo = base.copy()
     if meses:
-        base = base[base['mes'].isin(meses)]
+        universo = universo[universo['mes'].isin(meses)]
+    if estados:
+        universo = universo[universo['seguimiento'].isin(estados)]
+    conteo = universo['seguimiento'].value_counts()
+    elegido = st.session_state[pref+'seleccion']
+    if elegido is not None and elegido not in conteo.index:
+        limpiar_seleccion()
+        elegido = None
+    base = universo if elegido is None else universo[universo['seguimiento'].eq(elegido)]
+    if elegido:
+        st.caption('Filtro de gráfica: '+elegido)
     def distintos(c):
         return base[c].dropna().astype(str).str.strip().replace('',pd.NA).nunique()
     a,b = st.columns(2)
     a.metric('Refacciones en seguimiento', len(base))
     b.metric('Vehículos en seguimiento', distintos('serie'))
     a,b = st.columns(2)
-    a.metric('En proceso de compra', int(base['codigo_seguimiento'].map(normalizar).eq('ENCOMPRA').sum()))
+    a.metric('En proceso de compra', int(base['codigo_seguimiento'].map(normalizar).eq('COMPRA').sum()))
     b.metric('Órdenes de servicio (WS)', distintos('folio_ws'))
-    if base.empty:
+    if universo.empty:
         st.info('No hay coincidencias con los filtros seleccionados.')
         return
     colores = {}
+    orden = {}
     if not catalogo.empty:
-        colores = {r['nombre']:r['color'] for r in catalogo.to_dict('records') if isinstance(r.get('color'),str) and re.fullmatch(r'#[0-9a-fA-F]{6}',r['color'])}
-    a,b = st.columns(2)
-    with a:
-        dona(base,'seguimiento','Estatus de seguimiento',colores)
-    with b:
-        dona(base,'taller','Refacciones por taller')
+        for r in catalogo.to_dict('records'):
+            orden[r['nombre']] = r.get('orden', 999)
+            if isinstance(r.get('color'),str) and re.fullmatch(r'#[0-9a-fA-F]{6}',r['color']):
+                colores[r['nombre']] = r['color']
+    categorias = sorted(conteo.index.tolist(), key=lambda c:(orden.get(c,999),c))
+    datos = []
+    for c in categorias:
+        n = int(conteo[c])
+        datos.append({'name':c, 'value':n,
+            'itemStyle':{'color':colores.get(c,'#64748B') if elegido in (None,c) else '#DCE1E7', 'borderRadius':[0,4,4,0]},
+            'label':{'formatter':f'{n:,} ({100*n/len(universo):.2f}%)'}})
+    st.subheader('Refacciones por estatus de seguimiento')
+    st.caption('Selecciona una barra o su etiqueta para filtrar. Pulsa nuevamente para quitar la selección.')
+    opciones = {
+        'animation':False,
+        'grid':{'left':12,'right':115,'top':15,'bottom':25,'containLabel':True},
+        'tooltip':{'trigger':'item','formatter':'{b}: {c} refacciones'},
+        'xAxis':{'type':'value','minInterval':1,'splitLine':{'lineStyle':{'color':'#E8EDF3'}}},
+        'yAxis':{'type':'category','data':categorias,'inverse':True,'triggerEvent':True,
+                 'axisLabel':{'width':130,'overflow':'truncate','color':'#192F59'},'axisTick':{'show':False}},
+        'series':[{'type':'bar','data':datos,'barMaxWidth':28,'barMinHeight':3,
+                   'label':{'show':True,'position':'right','color':'#192F59','fontSize':12}}]
+    }
+    evento = st_echarts(options=opciones, height=f'{max(220, len(categorias)*54+65)}px',
+        key=f"{pref}grafica_{st.session_state[pref+'revision']}", events={
+            'click': "function(p) { if(p.componentType === 'series') return {categoria:p.name}; if(p.componentType === 'yAxis') return {categoria:p.value}; return null; }"
+        })
+    if isinstance(evento,dict) and evento.get('categoria') in categorias:
+        categoria = evento['categoria']
+        st.session_state[pref+'seleccion'] = None if elegido == categoria else categoria
+        st.session_state[pref+'revision'] += 1
+        st.rerun()
+    st.caption(f'Total de refacciones filtradas: {len(base):,}')
     exportar(vista(base),'Dashboard_Refacciones','export_dashboard')
 
 
