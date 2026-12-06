@@ -311,7 +311,8 @@ def generar_identificador(
     folio_ws,
     codigo,
     fecha,
-    hora
+    hora,
+    comentarios=None
 ):
 
     if not all([
@@ -331,11 +332,16 @@ def generar_identificador(
         hora
     ).strftime("%H%M%S.%f")
 
+    comentario_normalizado = re.sub(
+        r"\s+", " ", comentarios or ""
+    ).strip().upper()
+
     return (
         f"{folio_ws}|"
         f"{codigo}|"
         f"{fecha_id}|"
-        f"{hora_id}"
+        f"{hora_id}|"
+        f"{comentario_normalizado}"
     )
 
 
@@ -497,7 +503,8 @@ def preparar_registros(df):
             registro["folio_ws"],
             codigo,
             registro["fecha_alta"],
-            registro["hora_alta"]
+            registro["hora_alta"],
+            registro["comentarios"]
         )
 
         referencia = {
