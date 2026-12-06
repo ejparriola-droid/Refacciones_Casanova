@@ -1,4 +1,5 @@
 import re
+from html import escape
 from io import BytesIO
 from datetime import date
 
@@ -9,7 +10,7 @@ import streamlit as st
 from conexion import (inicializar_sesion, iniciar_sesion, sesion_activa,
                       obtener_conexion, obtener_usuario, cerrar_sesion,
                       es_admin, puede_modificar_fecha_entrega)
-from inventario import obtener_inventario, complementar_refacciones
+from inventario import obtener_inventario, buscar_vehiculo, normalizar_serie
 from carga_excel import mostrar_modulo_carga
 from usuarios import mostrar_modulo_usuarios
 
@@ -19,6 +20,13 @@ st.markdown('''<style>
 [data-testid="stMetric"] {border: 1px solid #dbe3ed; border-radius: 12px; padding: 14px;}
 [data-testid="stMetricLabel"] {white-space: normal;}
 @media(max-width: 600px) {.block-container {padding-left: 1rem; padding-right: 1rem;}}
+.inventario-grid {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin:8px 0 20px;}
+.inventario-card {border:1px solid #dbe3ed; border-radius:12px; padding:14px; min-width:0; overflow-wrap:anywhere;}
+.inventario-label {font-size:.85rem; margin-bottom:8px; opacity:.8;}
+.inventario-value {font-size:1.15rem; font-weight:600; line-height:1.3;}
+.inventario-sub {font-size:.95rem; margin-top:5px; opacity:.85;}
+@media(max-width:1000px) {.inventario-grid {grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:480px) {.inventario-grid {grid-template-columns:1fr;}}
 </style>''', unsafe_allow_html=True)
 
 MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
@@ -29,8 +37,7 @@ ETIQUETAS = {'taller':'Taller','folio_ws':'Folio WS','serie':'Serie','placa':'Pl
  'persona_alta':'Persona Alta','fecha_alta':'Fecha de Alta','hora_alta':'Hora Alta',
  'codigo_refaccion':'Código de refacción','seguimiento':'Estatus de seguimiento',
  'comentarios_seguimiento':'Comentarios de seguimiento','fecha_estimada_entrega':'Fecha estimada de entrega',
- 'activo_en_base':'En base','unidad_negocio_inventario':'Unidad de negocio (inventario)',
- 'sucursal_inventario':'Sucursal (inventario)','placa_inventario':'Placa (inventario)'}
+ 'activo_en_base':'En base'}
 COLUMNAS = list(ETIQUETAS)
 
 
@@ -189,6 +196,37 @@ def editar(registro, catalogo):
             st.error('No fue posible guardar el seguimiento. Verifica los permisos y la conexión.')
 
 
+def mostrar_tarjetas_inventario(base, inventario):
+    series = sorted({normalizar_serie(v) for v in base['serie']} - {''})
+    if not series:
+        st.info('No hay series disponibles para consultar el inventario.')
+        return
+    if len(series) == 1:
+        serie = series[0]
+    else:
+        serie = st.selectbox('Vehículo para consultar inventario', series,
+                             index=None, placeholder='Selecciona una serie',
+                             key='serie_tarjetas_inventario')
+        if serie is None:
+            return
+    vehiculo = buscar_vehiculo(serie, inventario)
+    if vehiculo is None:
+        st.info('No se encontró información inequívoca para esta serie en el inventario.')
+        return
+    def valor(campo):
+        dato = vehiculo.get(campo)
+        return escape(str(dato).strip()) if pd.notna(dato) and str(dato).strip() else 'Sin dato'
+    st.subheader('Información del inventario vehicular')
+    st.caption(f'Serie: {serie}')
+    tarjetas = []
+    for etiqueta, campo in [('Unidad de negocio','unidad_negocio'),
+                            ('Nombre cliente','nombre_cliente'), ('Almacén','almacen'),
+                            ('Estatus / Subestatus','estatus')]:
+        sub = f'<div class="inventario-sub">{valor("subestatus")}</div>' if campo == 'estatus' else ''
+        tarjetas.append(f'<div class="inventario-card"><div class="inventario-label">{etiqueta}</div><div class="inventario-value">{valor(campo)}</div>{sub}</div>')
+    st.markdown('<div class="inventario-grid">' + ''.join(tarjetas) + '</div>', unsafe_allow_html=True)
+
+
 def refacciones():
     st.header('Consulta de refacciones')
     if 'aviso_seguimiento' in st.session_state:
@@ -197,7 +235,16 @@ def refacciones():
     if base.empty:
         st.info('No hay refacciones activas.')
         return
-    texto = st.text_input('Buscar por WS, placa o serie',placeholder='Escribe una WS, placa o parte de la serie')
+    base['mes'] = pd.to_datetime(base['fecha_alta'], errors='coerce').dt.strftime('%Y-%m')
+    def etiqueta_mes(m):
+        a, n = m.split('-')
+        return f'{MESES[int(n)-1]} {a}'
+    a,b = st.columns([2,1])
+    texto = a.text_input('Buscar por WS, placa o serie',placeholder='Escribe una WS, placa o parte de la serie')
+    meses = b.multiselect('Mes de solicitud', sorted(base['mes'].dropna().unique(), reverse=True),
+                          format_func=etiqueta_mes, placeholder='Todos los meses', key='mes_refacciones')
+    if meses:
+        base = base[base['mes'].isin(meses)].copy()
     termino = normalizar(texto)
     if termino:
         mascara = pd.Series(False,index=base.index)
@@ -211,8 +258,8 @@ def refacciones():
         forzar = st.button('Actualizar inventario')
         inventario,mensaje,ok = obtener_inventario(forzar=forzar)
         if ok:
-            base = complementar_refacciones(base,inventario)
             st.caption(mensaje)
+            mostrar_tarjetas_inventario(base, inventario)
         else:
             st.warning(mensaje)
     st.dataframe(vista(base),hide_index=True,use_container_width=True)
