@@ -4,7 +4,7 @@ from io import BytesIO
 from datetime import date
 
 import pandas as pd
-from streamlit_echarts import st_echarts
+import plotly.graph_objects as go
 import streamlit as st
 
 from conexion import (inicializar_sesion, iniciar_sesion, sesion_activa,
@@ -172,33 +172,42 @@ def dashboard():
             if isinstance(r.get('color'),str) and re.fullmatch(r'#[0-9a-fA-F]{6}',r['color']):
                 colores[r['nombre']] = r['color']
     categorias = sorted(conteo.index.tolist(), key=lambda c:(orden.get(c,999),c))
-    datos = []
-    for c in categorias:
-        n = int(conteo[c])
-        datos.append({'name':c, 'value':n,
-            'itemStyle':{'color':colores.get(c,'#64748B') if elegido in (None,c) else '#DCE1E7', 'borderRadius':[0,4,4,0]},
-            'label':{'formatter':f'{n:,} ({100*n/len(universo):.2f}%)'}})
+    valores = [int(conteo[c]) for c in categorias]
+    etiquetas = [f'{n:,} ({100*n/len(universo):.2f}%)' for n in valores]
     st.subheader('Refacciones por estatus de seguimiento')
-    st.caption('Selecciona una barra o su etiqueta para filtrar. Pulsa nuevamente para quitar la selección.')
-    opciones = {
-        'animation':False,
-        'grid':{'left':12,'right':115,'top':15,'bottom':25,'containLabel':True},
-        'tooltip':{'trigger':'item','formatter':'{b}: {c} refacciones'},
-        'xAxis':{'type':'value','minInterval':1,'splitLine':{'lineStyle':{'color':'#E8EDF3'}}},
-        'yAxis':{'type':'category','data':categorias,'inverse':True,'triggerEvent':True,
-                 'axisLabel':{'width':130,'overflow':'truncate','color':'#192F59'},'axisTick':{'show':False}},
-        'series':[{'type':'bar','data':datos,'barMaxWidth':28,'barMinHeight':3,
-                   'label':{'show':True,'position':'right','color':'#192F59','fontSize':12}}]
-    }
-    evento = st_echarts(options=opciones, height=f'{max(220, len(categorias)*54+65)}px',
-        key=f"{pref}grafica_{st.session_state[pref+'revision']}", events={
-            'click': "function(p) { if(p.componentType === 'series') return {categoria:p.name}; if(p.componentType === 'yAxis') return {categoria:p.value}; return null; }"
-        })
-    if isinstance(evento,dict) and evento.get('categoria') in categorias:
-        categoria = evento['categoria']
-        st.session_state[pref+'seleccion'] = None if elegido == categoria else categoria
+    st.caption('Selecciona una barra para filtrar. Pulsa nuevamente la misma barra para quitar el filtro.')
+    fig = go.Figure(go.Bar(
+        x=valores, y=categorias, orientation='h', customdata=categorias,
+        marker_color=[colores.get(c,'#64748B') if elegido in (None,c) else '#DCE1E7' for c in categorias],
+        text=etiquetas, textposition='outside', cliponaxis=False,
+        hovertemplate='%{y}: %{text}<extra></extra>'
+    ))
+    fig.update_layout(clickmode='event+select', dragmode=False,
+        height=max(240,len(categorias)*55+70), margin=dict(l=10,r=105,t=15,b=30),
+        showlegend=False, xaxis=dict(range=[0,max(valores)*1.12], fixedrange=True),
+        yaxis=dict(autorange='reversed',fixedrange=True))
+    evento = st.plotly_chart(fig, use_container_width=True,
+        key=f"{pref}grafica_{st.session_state[pref+'revision']}",
+        on_select='rerun', selection_mode='points', config={'displayModeBar':False})
+    puntos = evento.selection.points
+    if puntos:
+        categoria = puntos[-1].get('y')
+        if categoria in categorias:
+            st.session_state[pref+'seleccion'] = None if elegido == categoria else categoria
+            st.session_state[pref+'revision'] += 1
+            st.rerun()
+
+    # Alternativa accesible para barras muy pequeñas o pantallas táctiles.
+    def seleccionar_categoria(categoria):
+        actual = st.session_state[pref+'seleccion']
+        st.session_state[pref+'seleccion'] = None if actual == categoria else categoria
         st.session_state[pref+'revision'] += 1
-        st.rerun()
+
+    st.caption('También puedes filtrar desde estas etiquetas:')
+    for i, categoria in enumerate(categorias):
+        st.button(f'{categoria} · {etiquetas[i]}', key=f'{pref}etiqueta_{i}',
+            type='primary' if elegido == categoria else 'secondary',
+            on_click=seleccionar_categoria, args=(categoria,), use_container_width=True)
     st.caption(f'Total de refacciones filtradas: {len(base):,}')
     exportar(vista(base),'Dashboard_Refacciones','export_dashboard')
 
