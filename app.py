@@ -48,7 +48,7 @@ ETIQUETAS = {'taller':'Taller','folio_ws':'Folio WS','serie':'Serie','placa':'Pl
  'cantidad':'Cantidad','comentarios':'Comentarios de origen','estatus_refaccion':'Estatus de origen',
  'persona_alta':'Persona Alta','fecha_alta':'Fecha de Alta','hora_alta':'Hora Alta',
  'codigo_refaccion':'Código de refacción','seguimiento':'Estatus de seguimiento',
- 'comentarios_seguimiento':'Comentarios de seguimiento','fecha_estimada_entrega':'Fecha estimada de entrega',
+ 'orden_servicio':'Orden de Servicio','comentarios_seguimiento':'Comentarios de seguimiento','fecha_estimada_entrega':'Fecha estimada de entrega',
  'activo_en_base':'En base'}
 COLUMNAS = list(ETIQUETAS)
 
@@ -159,7 +159,7 @@ def dashboard():
     a.metric('Refacciones en seguimiento', len(base))
     b.metric('Vehículos en seguimiento', distintos('serie'))
     a,b = st.columns(2)
-    a.metric('En proceso de compra', int(base['codigo_seguimiento'].map(normalizar).eq('COMPRA').sum()))
+    a.metric('Refacciones en tránsito', int(base['codigo_seguimiento'].map(normalizar).eq('TRANSITO').sum()))
     b.metric('Órdenes de servicio (WS)', distintos('folio_ws'))
     if universo.empty:
         st.info('No hay coincidencias con los filtros seleccionados.')
@@ -224,8 +224,13 @@ def editar(registro, catalogo):
     permiso = puede_modificar_fecha_entrega()
     fecha = pd.to_datetime(registro.get('fecha_estimada_entrega'),errors='coerce')
     fecha = None if pd.isna(fecha) else fecha.date()
+    orden_actual = registro.get('orden_servicio')
+    orden_actual = '' if pd.isna(orden_actual) else str(orden_actual)
     with st.form('editar_'+str(registro['id'])):
         estatus = st.selectbox('Estatus de seguimiento',ids,index=ids.index(actual) if actual in ids else None,format_func=lambda x:nombres[x])
+        orden = st.text_input('Orden de Servicio', value=orden_actual, disabled=not permiso)
+        if not permiso:
+            st.caption('Orden de Servicio editable únicamente por Adquisiciones y Admin.')
         comentarios = st.text_area('Comentarios de seguimiento',value=registro.get('comentarios_seguimiento') or '')
         entrega = st.date_input('Fecha estimada de entrega',value=fecha,disabled=not permiso,format='DD/MM/YYYY',min_value=date(1900,1,1),max_value=date(2100,12,31))
         if not permiso:
@@ -245,6 +250,8 @@ def editar(registro, catalogo):
             cambios['comentarios_seguimiento'] = comentarios
         if permiso and puede_modificar_fecha_entrega() and entrega != fecha:
             cambios['fecha_estimada_entrega'] = entrega.isoformat() if entrega else None
+        if permiso and puede_modificar_fecha_entrega() and orden.strip() != orden_actual:
+            cambios['orden_servicio'] = orden.strip() or None
         if not cambios:
             st.info('No hay cambios para guardar.')
             return
@@ -407,7 +414,10 @@ def historico_refacciones():
             hist = hist.merge(datos,on='refaccion_id',how='left')
         hist = hist.sort_values('fecha_movimiento',ascending=False)
         hist = fechas_locales(hist,'fecha_movimiento')
-        columnas = ['fecha_movimiento','usuario_nombre','tipo_movimiento','folio_ws','serie','placa','refaccion','estatus_anterior','estatus_nuevo','comentarios_anteriores','comentarios_nuevos','fecha_entrega_anterior','fecha_entrega_nueva','activo_anterior','activo_nuevo']
+        for origen, destino in [('datos_anteriores','Orden de Servicio anterior'),('datos_nuevos','Orden de Servicio nueva')]:
+            if origen in hist:
+                hist[destino] = hist[origen].map(lambda d: d.get('orden_servicio') if isinstance(d, dict) else None)
+        columnas = ['Orden de Servicio anterior','Orden de Servicio nueva','fecha_movimiento','usuario_nombre','tipo_movimiento','folio_ws','serie','placa','refaccion','estatus_anterior','estatus_nuevo','comentarios_anteriores','comentarios_nuevos','fecha_entrega_anterior','fecha_entrega_nueva','activo_anterior','activo_nuevo']
         visible = hist[[c for c in columnas if c in hist]].rename(columns={**ETIQUETAS,'fecha_movimiento':'Fecha de movimiento','usuario_nombre':'Usuario','tipo_movimiento':'Movimiento'})
         st.dataframe(visible,hide_index=True,use_container_width=True)
         exportar(hist,'Historial_refacciones','export_historial')
