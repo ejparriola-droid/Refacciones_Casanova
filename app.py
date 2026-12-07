@@ -226,12 +226,16 @@ def editar(registro, catalogo):
     fecha = None if pd.isna(fecha) else fecha.date()
     orden_actual = registro.get('orden_servicio')
     orden_actual = '' if pd.isna(orden_actual) else str(orden_actual)
+    comentarios_actuales = registro.get('comentarios_seguimiento')
+    comentarios_actuales = '' if pd.isna(comentarios_actuales) else str(comentarios_actuales)
+    if comentarios_actuales.strip().lower() == 'nan':
+        comentarios_actuales = ''
     with st.form('editar_'+str(registro['id'])):
         estatus = st.selectbox('Estatus de seguimiento',ids,index=ids.index(actual) if actual in ids else None,format_func=lambda x:nombres[x])
         orden = st.text_input('Orden de Servicio', value=orden_actual, disabled=not permiso)
         if not permiso:
             st.caption('Orden de Servicio editable únicamente por Adquisiciones y Admin.')
-        comentarios = st.text_area('Comentarios de seguimiento',value=registro.get('comentarios_seguimiento') or '')
+        comentarios = st.text_area('Comentarios de seguimiento',value=comentarios_actuales)
         entrega = st.date_input('Fecha estimada de entrega',value=fecha,disabled=not permiso,format='DD/MM/YYYY',min_value=date(1900,1,1),max_value=date(2100,12,31))
         if not permiso:
             st.caption('Fecha editable únicamente por Adquisiciones y Admin.')
@@ -246,7 +250,7 @@ def editar(registro, catalogo):
         cambios = {}
         if estatus != actual:
             cambios['estatus_seguimiento_id'] = int(estatus)
-        if comentarios != (registro.get('comentarios_seguimiento') or ''):
+        if comentarios != comentarios_actuales:
             cambios['comentarios_seguimiento'] = comentarios
         if permiso and puede_modificar_fecha_entrega() and entrega != fecha:
             cambios['fecha_estimada_entrega'] = entrega.isoformat() if entrega else None
