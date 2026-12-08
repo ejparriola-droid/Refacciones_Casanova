@@ -9,7 +9,7 @@ import streamlit as st
 
 from conexion import (inicializar_sesion, iniciar_sesion, sesion_activa,
                       obtener_conexion, obtener_usuario, cerrar_sesion,
-                      es_admin, puede_modificar_fecha_entrega)
+                      es_admin, puede_modificar_fecha_entrega, crear_conexion, registrar_error)
 from inventario import obtener_inventario, buscar_vehiculo, normalizar_serie
 from carga_excel import mostrar_modulo_carga
 from usuarios import mostrar_modulo_usuarios
@@ -454,9 +454,75 @@ def historico_cargas():
     exportar(visible,'Historial_cargas','export_cargas')
 
 
+def cambiar_password_propia(actual, nueva, confirmacion):
+    if not sesion_activa() or es_admin():
+        return False, 'No tienes permisos para esta operación.'
+    usuario = obtener_usuario()
+    if usuario.get('area') not in ('TALLER', 'ALMACEN', 'ALMACÉN', 'ADQUISICIONES'):
+        return False, 'No tienes permisos para esta operación.'
+    if not actual or len(nueva) < 8:
+        return False, 'Ingresa tu contraseña actual y una nueva de al menos 8 caracteres.'
+    if nueva != confirmacion:
+        return False, 'Las contraseñas nuevas no coinciden.'
+    if actual == nueva:
+        return False, 'La nueva contraseña debe ser diferente de la actual.'
+    # Cliente independiente: no reemplaza la sesión de la aplicación.
+    etapa = 'Verificación de contraseña actual'
+    cliente = None
+    try:
+        cliente = crear_conexion()
+        respuesta = cliente.auth.sign_in_with_password({
+            'email': f"{usuario['nombre_usuario']}@refacciones.example",
+            'password': actual})
+        if not respuesta.user or str(respuesta.user.id) != str(usuario['id']):
+            return False, 'No fue posible verificar tu identidad.'
+        etapa = 'Actualización de contraseña propia'
+        respuesta = cliente.auth.update_user({'password': nueva})
+        if not respuesta.user or str(respuesta.user.id) != str(usuario['id']):
+            return False, 'No fue posible confirmar el cambio de contraseña.'
+        return True, 'Contraseña actualizada. Inicia sesión con tu nueva contraseña.'
+    except Exception as error:
+        registrar_error(etapa, error)
+        if etapa == 'Verificación de contraseña actual':
+            return False, 'No fue posible verificar la contraseña actual. Revisa tus datos o conexión.'
+        return False, 'No fue posible confirmar el cambio. Intenta iniciar sesión o contacta al administrador.'
+    finally:
+        if cliente is not None:
+            try:
+                cliente.auth.sign_out({'scope': 'local'})
+            except Exception:
+                pass
+
+
+def mostrar_cambio_password():
+    if not sesion_activa() or es_admin():
+        st.error('No tienes permisos para esta sección.')
+        return
+    st.header('Cambiar contraseña')
+    st.caption('Actualiza tu propia contraseña de acceso.')
+    with st.form('form_password_propia', clear_on_submit=True):
+        actual = st.text_input('Contraseña actual', type='password')
+        nueva = st.text_input('Nueva contraseña', type='password')
+        confirmacion = st.text_input('Confirmar nueva contraseña', type='password')
+        st.caption('La nueva contraseña debe contener al menos 8 caracteres.')
+        guardar = st.form_submit_button('Cambiar contraseña', type='primary')
+    if guardar:
+        with st.spinner('Verificando y actualizando contraseña...'):
+            ok, mensaje = cambiar_password_propia(actual, nueva, confirmacion)
+        if ok:
+            cerrar_sesion()
+            st.session_state['aviso_password_propia'] = mensaje
+            st.rerun()
+        else:
+            st.error(mensaje)
+
+
 def login():
     st.title('🔧 Refacciones Casanova')
     st.caption('Control y seguimiento de refacciones')
+    aviso = st.session_state.pop('aviso_password_propia', None)
+    if aviso:
+        st.success(aviso)
     with st.form('login'):
         usuario = st.text_input('Usuario')
         password = st.text_input('Contraseña',type='password')
@@ -482,6 +548,8 @@ def main():
         modulos['Histórico de refacciones'] = historico_refacciones
         modulos['Histórico de cargas'] = historico_cargas
         modulos['Administración de usuarios'] = mostrar_modulo_usuarios
+    elif usuario.get('area') in ('TALLER', 'ALMACEN', 'ALMACÉN', 'ADQUISICIONES'):
+        modulos['Cambiar contraseña'] = mostrar_cambio_password
     with st.sidebar:
         st.subheader('Menú principal')
         st.write(usuario.get('nombre') or usuario.get('nombre_usuario'))
