@@ -272,11 +272,21 @@ def dashboard():
 def editar(registro, catalogo):
     st.subheader('Actualizar seguimiento')
     actual = registro.get('estatus_seguimiento_id')
-    opciones = catalogo[catalogo['activo'].eq(True) | catalogo['id'].eq(actual)].sort_values('orden') if not catalogo.empty else catalogo
-    if opciones.empty:
-        st.warning('No hay estatus disponibles.')
-        return
-    nombres = dict(zip(opciones['id'],opciones['nombre']))
+    autorizados = {
+        'TALLER': {'DEVOLUCION_ALMACEN'},
+        'ALMACEN': {'DISPONIBLE_ALMACEN', 'ENTREGADO_TALLER', 'DEVOLUCION_PROVEEDOR'},
+        'ADQUISICIONES': {'TRANSITO', 'DEVOLUCION_PROVEEDOR', 'CANCELADO'},
+    }
+    area = str(obtener_usuario().get('area') or '').upper().replace('É', 'E')
+    opciones = catalogo.copy()
+    if not opciones.empty:
+        opciones = opciones[opciones['activo'].eq(True)]
+        if not es_admin():
+            opciones = opciones[opciones['codigo'].isin(autorizados.get(area, set()))]
+        opciones = opciones.sort_values('orden')
+    if actual not in list(opciones.get('id', [])):
+        st.caption('Estatus actual: ' + str(registro.get('seguimiento') or 'Sin estatus'))
+    nombres = dict(zip(opciones.get('id', []), opciones.get('nombre', [])))
     ids = list(nombres)
     permiso = puede_modificar_fecha_entrega()
     fecha = pd.to_datetime(registro.get('fecha_estimada_entrega'),errors='coerce')
@@ -288,7 +298,7 @@ def editar(registro, catalogo):
     if comentarios_actuales.strip().lower() == 'nan':
         comentarios_actuales = ''
     with st.form('editar_'+str(registro['id'])):
-        estatus = st.selectbox('Estatus de seguimiento',ids,index=ids.index(actual) if actual in ids else None,format_func=lambda x:nombres[x])
+        estatus = st.selectbox('Estatus de seguimiento',ids,index=ids.index(actual) if actual in ids else None,format_func=lambda x:nombres[x], placeholder='Conservar estatus actual', disabled=not ids)
         orden = st.text_input('Orden de Servicio', value=orden_actual, disabled=not permiso)
         if not permiso:
             st.caption('Orden de Servicio editable únicamente por Adquisiciones y Admin.')
@@ -301,11 +311,8 @@ def editar(registro, catalogo):
         if not sesion_activa():
             st.error('La sesión ya no está activa.')
             return
-        if estatus is None:
-            st.warning('Selecciona un estatus.')
-            return
         cambios = {}
-        if estatus != actual:
+        if estatus is not None and estatus != actual:
             cambios['estatus_seguimiento_id'] = int(estatus)
         if comentarios != comentarios_actuales:
             cambios['comentarios_seguimiento'] = comentarios
