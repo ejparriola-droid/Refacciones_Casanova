@@ -94,7 +94,7 @@ def exportar(df, nombre, key):
         elif salida[c].dtype == 'object':
             salida[c] = salida[c].map(lambda v: str(v) if isinstance(v, (dict,list)) else v)
     buffer = BytesIO()
-    with pd.ExcelWriter(buffer, engine='xlsxwriter', engine_kwargs={'options': {'strings_to_formulas':False,'strings_to_urls':False}}) as writer:
+    with pd.ExcelWriter(buffer, engine='xlsxwriter', **({'datetime_format': 'dd/mm/yyyy hh:mm:ss'} if 'Fecha y hora del último cambio de estatus' in salida.columns else {}), engine_kwargs={'options': {'strings_to_formulas':False,'strings_to_urls':False}}) as writer:
         salida.to_excel(writer, index=False, sheet_name='Registros')
         hoja = writer.sheets['Registros']
         hoja.freeze_panes(1,0)
@@ -108,6 +108,53 @@ def exportar(df, nombre, key):
 
 def vista(df):
     return df[[c for c in COLUMNAS if c in df.columns]].rename(columns=ETIQUETAS)
+
+
+def agregar_auditoria_estatus(base, salida):
+    """Agrega exclusivamente el último cambio real de estatus por refacción."""
+    salida = salida.copy()
+    col_usuario = 'Usuario del último cambio de estatus'
+    col_fecha = 'Fecha y hora del último cambio de estatus'
+    salida[col_usuario] = ''
+    salida[col_fecha] = pd.NaT
+    if base.empty:
+        return salida
+    # Comparar IDs, no etiquetas: el catálogo puede cambiar de nombre.
+    historial = consultar('historial_refacciones',
+        'id,refaccion_id,usuario_id,usuario_nombre,fecha_movimiento,datos_anteriores,datos_nuevos')
+    if historial.empty:
+        return salida
+    historial = historial[historial['refaccion_id'].isin(base['id'])].copy()
+    def cambio_real(fila):
+        anterior, nuevo = fila['datos_anteriores'], fila['datos_nuevos']
+        return (isinstance(anterior, dict) and isinstance(nuevo, dict)
+                and 'estatus_seguimiento_id' in anterior
+                and 'estatus_seguimiento_id' in nuevo
+                and anterior['estatus_seguimiento_id'] != nuevo['estatus_seguimiento_id'])
+    if historial.empty:
+        return salida
+    historial = historial[historial.apply(cambio_real, axis=1)].copy()
+    if historial.empty:
+        return salida
+    historial['fecha_movimiento'] = pd.to_datetime(historial['fecha_movimiento'], utc=True, errors='coerce', format='mixed')
+    ultimos = (historial.sort_values(['fecha_movimiento', 'id'], na_position='first')
+               .drop_duplicates('refaccion_id', keep='last').set_index('refaccion_id'))
+    # Una migración administrativa sin usuario no se atribuye a un colaborador.
+    ultimos = ultimos[ultimos['usuario_id'].notna()]
+    autores = ultimos['usuario_nombre'].fillna('Usuario no disponible')
+    salida[col_usuario] = base['id'].map(autores).fillna('')
+    salida[col_fecha] = (base['id'].map(ultimos['fecha_movimiento'])
+                         .dt.tz_convert('America/Mexico_City').dt.tz_localize(None))
+    return salida
+
+
+def exportar_con_auditoria(base, salida, nombre, key):
+    try:
+        salida = agregar_auditoria_estatus(base, salida)
+    except Exception:
+        st.error('No fue posible consultar el historial de estatus. Intenta nuevamente antes de descargar el Excel.')
+        return
+    exportar(salida, nombre, key)
 
 
 def dashboard():
@@ -209,7 +256,7 @@ def dashboard():
             type='primary' if elegido == categoria else 'secondary',
             on_click=seleccionar_categoria, args=(categoria,), use_container_width=True)
     st.caption(f'Total de refacciones filtradas: {len(base):,}')
-    exportar(vista(base),'Dashboard_Refacciones','export_dashboard')
+    exportar_con_auditoria(base, vista(base),'Dashboard_Refacciones','export_dashboard')
 
 
 def editar(registro, catalogo):
@@ -380,7 +427,7 @@ def refacciones():
         tabla['Última actualización por'] = autores
         tabla['Fecha y hora de actualización'] = fechas
     st.dataframe(visible,hide_index=True,use_container_width=True)
-    exportar(descargable,'Refacciones_en_seguimiento','export_refacciones')
+    exportar_con_auditoria(base, descargable,'Refacciones_en_seguimiento','export_refacciones')
     registros = {r['id']:r for r in base.to_dict('records')}
     def etiqueta_refaccion(i):
         r = registros[i]
