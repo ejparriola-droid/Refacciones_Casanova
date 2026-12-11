@@ -1,7 +1,8 @@
 import re
 from html import escape
 from io import BytesIO
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -51,6 +52,26 @@ ETIQUETAS = {'taller':'Taller','folio_ws':'Folio WS','serie':'Serie','placa':'Pl
  'orden_servicio':'Orden de Servicio','comentarios_seguimiento':'Comentarios de seguimiento','fecha_estimada_entrega':'Fecha estimada de entrega',
  'activo_en_base':'En base'}
 COLUMNAS = list(ETIQUETAS)
+RANGOS_ANTIGUEDAD = ['DE 0 A 3 DÍAS', 'DE 4 A 10 DÍAS', 'DE 11 A 20 DÍAS', 'MÁS DE 20 DÍAS']
+COLORES_ANTIGUEDAD = ['#16A34A', '#2563EB', '#D97706', '#DC2626']
+
+
+def calcular_antiguedad(base, hoy=None):
+    base = base.copy()
+    hoy = hoy or datetime.now(ZoneInfo('America/Mexico_City')).date()
+    fechas = pd.to_datetime(base['fecha_alta'], errors='coerce').dt.normalize()
+    dias = (pd.Timestamp(hoy) - fechas).dt.days
+    dias = dias.where(dias.ge(0)).astype('Int64')
+    base['dias_antiguedad'] = dias
+    base['rango_antiguedad'] = pd.cut(dias.astype(float), [-1, 3, 10, 20, float('inf')], labels=RANGOS_ANTIGUEDAD).astype('object')
+    return base
+
+
+def vista_operativa(base):
+    salida = vista(base)
+    salida['Días de antigüedad'] = base['dias_antiguedad']
+    salida['Rango de antigüedad'] = base['rango_antiguedad']
+    return salida
 
 
 def consultar(tabla, columnas='*', activo=False):
@@ -198,9 +219,11 @@ def dashboard():
         st.info('Aún no hay refacciones activas en la base.')
         return
     base['mes'] = pd.to_datetime(base['fecha_alta'], errors='coerce').dt.strftime('%Y-%m')
+    base = calcular_antiguedad(base)
     pref = 'dash_barras_'
     st.session_state.setdefault(pref+'seleccion', None)
     st.session_state.setdefault(pref+'revision', 0)
+    st.session_state.setdefault(pref+'antiguedad', None)
 
     def limpiar_seleccion():
         st.session_state[pref+'seleccion'] = None
@@ -210,6 +233,7 @@ def dashboard():
         limpiar_seleccion()
         st.session_state[pref+'estados'] = []
         st.session_state[pref+'meses'] = []
+        st.session_state[pref+'antiguedad'] = None
 
     def etiqueta_mes(m):
         a, n = m.split('-')
@@ -226,6 +250,10 @@ def dashboard():
         universo = universo[universo['mes'].isin(meses)]
     if estados:
         universo = universo[universo['seguimiento'].isin(estados)]
+    universo_edades = universo.copy()
+    rango = st.session_state[pref+'antiguedad']
+    if rango is not None:
+        universo = universo[universo['rango_antiguedad'].eq(rango)]
     conteo = universo['seguimiento'].value_counts()
     elegido = st.session_state[pref+'seleccion']
     if elegido is not None and elegido not in conteo.index:
@@ -242,6 +270,24 @@ def dashboard():
     a,b = st.columns(2)
     a.metric('Refacciones en tránsito', int(base['codigo_seguimiento'].map(normalizar).eq('TRANSITO').sum()))
     b.metric('Órdenes de servicio (WS)', distintos('folio_ws'))
+    st.subheader('Antigüedad de refacciones')
+    st.caption('Días naturales desde la fecha de alta. Selecciona un rango para filtrar; vuelve a pulsarlo para quitar el filtro.')
+    edades = universo_edades if elegido is None else universo_edades[universo_edades['seguimiento'].eq(elegido)]
+    def seleccionar_rango(valor):
+        st.session_state[pref+'antiguedad'] = None if st.session_state[pref+'antiguedad'] == valor else valor
+        limpiar_seleccion()
+    columnas = st.columns(4)
+    for i, (etiqueta, color) in enumerate(zip(RANGOS_ANTIGUEDAD, COLORES_ANTIGUEDAD)):
+        cantidad = int(edades['rango_antiguedad'].eq(etiqueta).sum())
+        porcentaje = 100 * cantidad / len(edades) if len(edades) else 0
+        with columnas[i]:
+            st.markdown(f'<div style="border:1px solid #dbe3ed;border-top:4px solid {color};border-radius:12px;padding:12px;min-height:110px"><div style="font-size:.8rem;font-weight:600">{etiqueta}</div><div style="font-size:1.8rem;font-weight:700;color:{color}">{cantidad:,}</div><div style="font-size:.85rem">{porcentaje:.2f}%</div></div>', unsafe_allow_html=True)
+            st.button('Quitar filtro' if rango == etiqueta else 'Filtrar', key=f'{pref}edad_{i}', type='primary' if rango == etiqueta else 'secondary', on_click=seleccionar_rango, args=(etiqueta,), use_container_width=True)
+    sin_fecha = int(edades['dias_antiguedad'].isna().sum())
+    if sin_fecha:
+        st.caption(f'Sin antigüedad válida (fecha ausente, inválida o futura): {sin_fecha:,}')
+    if rango:
+        st.caption('Filtro de antigüedad: ' + rango)
     if universo.empty:
         st.info('No hay coincidencias con los filtros seleccionados.')
         return
@@ -290,7 +336,7 @@ def dashboard():
             type='primary' if elegido == categoria else 'secondary',
             on_click=seleccionar_categoria, args=(categoria,), use_container_width=True)
     st.caption(f'Total de refacciones filtradas: {len(base):,}')
-    exportar_con_auditoria(base, agregar_auditoria_actualizacion(base, vista(base)),'Dashboard_Refacciones','export_dashboard')
+    exportar_con_auditoria(base, agregar_auditoria_actualizacion(base, vista_operativa(base)),'Dashboard_Refacciones','export_dashboard')
 
 
 def editar(registro, catalogo):
@@ -446,7 +492,8 @@ def refacciones():
                'actividad','estatus_refaccion','persona_alta','fecha_alta',
                'hora_alta','codigo_refaccion','activo_en_base']
     visible = vista(base.drop(columns=ocultas, errors='ignore'))
-    descargable = vista(base)
+    base = calcular_antiguedad(base)
+    descargable = vista_operativa(base)
     descargable = agregar_auditoria_actualizacion(base, descargable)
     for columna in ('Última actualización por', 'Fecha y hora de actualización'):
         visible[columna] = descargable[columna]
