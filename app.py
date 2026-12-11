@@ -297,9 +297,9 @@ def editar(registro, catalogo):
     st.subheader('Actualizar seguimiento')
     actual = registro.get('estatus_seguimiento_id')
     autorizados = {
-        'TALLER': {'DEVOLUCION_ALMACEN'},
-        'ALMACEN': {'DISPONIBLE_ALMACEN', 'ENTREGADO_TALLER', 'DEVOLUCION_PROVEEDOR'},
-        'ADQUISICIONES': {'TRANSITO', 'DEVOLUCION_PROVEEDOR', 'CANCELADO'},
+        'TALLER': {'DEVOLUCION_ALMACEN', 'CANCELADO'},
+        'ALMACEN': {'DISPONIBLE_ALMACEN', 'ENTREGADO_TALLER', 'DEVOLUCION_PROVEEDOR', 'CANCELADO'},
+        'ADQUISICIONES': {'TRANSITO'},
     }
     area = str(obtener_usuario().get('area') or '').upper().replace('É', 'E')
     opciones = catalogo.copy()
