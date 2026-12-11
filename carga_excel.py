@@ -414,6 +414,10 @@ def leer_excel(archivo):
             "El archivo no contiene registros."
         )
 
+    df = df[df["taller"].map(lambda v: (limpiar_texto(v) or "").upper() == "CENTENARIO")].copy()
+    if df.empty:
+        raise ValueError("El archivo no contiene registros de Centenario. No se aplicaron cambios.")
+    df["taller"] = "CENTENARIO"
     return df
 
 
@@ -720,7 +724,7 @@ def mostrar_modulo_carga():
 
     st.caption(
         "Selecciona el concentrado completo de "
-        "refacciones pendientes."
+        "refacciones pendientes. Solo se importará Taller Centenario."
     )
 
     archivo = st.file_uploader(
