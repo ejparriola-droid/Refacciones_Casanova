@@ -230,21 +230,95 @@ def crear_usuario(nombre, login, perfil, password, confirmacion, activo=True):
         return False, 'No se pudo guardar el perfil. Se revirtió el alta en Auth.'
 
 
-def editar_usuario(uid, nombre, perfil, activo):
+def editar_usuario(uid, nombre, login, perfil, activo):
     cliente = obtener_conexion_admin()
-    nombre = nombre.strip()
-    if not nombre or perfil not in PERFILES:
-        return False, 'Nombre o perfil inválido.'
+    nombre, login = nombre.strip(), login.strip().lower()
+    if not nombre or perfil not in PERFILES or not re.fullmatch(r'[a-z0-9._-]{3,40}', login):
+        return False, 'Nombre, perfil o usuario inválido (3 a 40 caracteres).'
     area, rol = PERFILES[perfil]
     if str(uid) == str(obtener_usuario()['id']) and (not activo or rol != 'ADMIN'):
         return False, 'No puedes desactivar tu cuenta ni quitarte permisos de administrador.'
     try:
-        respuesta = cliente.table('usuarios').update({'nombre': nombre, 'area': area, 'rol': rol, 'activo': bool(activo)}).eq('id', uid).execute()
-        if not respuesta.data:
-            return False, 'No se confirmó la actualización del perfil.'
-        return True, 'Perfil actualizado correctamente.'
+        filas = cliente.table('usuarios').select('*').eq('id', uid).execute().data
+        if not filas:
+            return False, 'El usuario ya no existe.'
+        anterior = filas[0]
+        datos = {'nombre': nombre, 'area': area, 'rol': rol, 'activo': bool(activo)}
+        if login == anterior['nombre_usuario']:
+            respuesta = cliente.table('usuarios').update(datos).eq('id', uid).execute()
+            return (True, 'Perfil actualizado correctamente.') if respuesta.data else (False, 'No se confirmó la actualización.')
+        if cliente.table('usuarios').select('id').eq('nombre_usuario', login).limit(1).execute().data:
+            return False, 'El nombre de usuario ya existe.'
+        correo = f'{login}@refacciones.example'
+        auth = cliente.auth.admin.get_user_by_id(uid).user
+        if not auth or auth.email != anterior['correo']:
+            return False, 'Auth y el perfil no coinciden. Revisa en Supabase antes de continuar.'
+        datos.update(nombre_usuario=login, correo=correo)
+        try:
+            respuesta = cliente.auth.admin.update_user_by_id(uid, {'email': correo, 'email_confirm': True})
+            if not respuesta.user or respuesta.user.email != correo:
+                return False, 'Cambio en Auth no confirmado. Revisa ambas cuentas antes de reintentar.'
+        except Exception:
+            return False, 'No se confirmó el cambio en Auth. Revisa Auth y el perfil antes de reintentar.'
+        try:
+            respuesta = cliente.table('usuarios').update(datos).eq('id', uid).execute()
+            if respuesta.data:
+                return True, 'Usuario actualizado. Utiliza el nuevo nombre al iniciar sesión.'
+        except Exception:
+            pass
+        # Comprobar el resultado antes de revertir: una respuesta perdida no implica fallo.
+        try:
+            actual = cliente.table('usuarios').select('*').eq('id', uid).execute().data
+            if actual and all(actual[0].get(k) == v for k,v in datos.items()):
+                return True, 'Usuario actualizado correctamente.'
+            if actual and actual[0]['correo'] == anterior['correo'] and actual[0]['nombre_usuario'] == anterior['nombre_usuario']:
+                vuelta = cliente.auth.admin.update_user_by_id(uid, {'email': anterior['correo'], 'email_confirm': True})
+                if vuelta.user and vuelta.user.email == anterior['correo']:
+                    return False, 'No se guardó el perfil. Se revirtió el cambio en Auth.'
+        except Exception:
+            pass
+        return False, 'Cambio incompleto o no confirmado. Revisa Auth y usuarios en Supabase antes de reintentar.'
     except Exception:
         return False, 'No fue posible actualizar el perfil.'
+
+
+def eliminar_usuario(uid, confirmacion):
+    cliente = obtener_conexion_admin()
+    if str(uid) == str(obtener_usuario()['id']):
+        return False, 'No puedes eliminar tu propia cuenta.'
+    try:
+        filas = cliente.table('usuarios').select('*').eq('id', uid).execute().data
+        if not filas:
+            return False, 'El usuario ya no existe.'
+        u = filas[0]
+        if confirmacion.strip() != u['nombre_usuario']:
+            return False, 'Escribe exactamente el nombre de usuario para confirmar.'
+        if u['activo']:
+            return False, 'Desactiva primero la cuenta antes de eliminarla.'
+        if u['rol'] == 'ADMIN' and not cliente.table('usuarios').select('id').eq('rol','ADMIN').eq('activo',True).limit(1).execute().data:
+            return False, 'Debe existir al menos un administrador activo.'
+        for tabla, campo in [('historial_refacciones','usuario_id'), ('historial_cargas','usuario_id'), ('refacciones_pendientes','usuario_modificacion')]:
+            if cliente.table(tabla).select('id').eq(campo, uid).limit(1).execute().data:
+                return False, 'La cuenta tiene registros asociados. Debe permanecer desactivada para conservar la auditoría.'
+        # Las claves foráneas RESTRICT/NO ACTION protegen las referencias concurrentes.
+        respuesta = cliente.table('usuarios').delete().eq('id', uid).eq('activo', False).execute()
+        if not respuesta.data:
+            return False, 'No se confirmó la eliminación del perfil. Revisa Supabase antes de reintentar.'
+        try:
+            cliente.auth.admin.delete_user(uid)
+            return True, 'Usuario eliminado correctamente.'
+        except Exception:
+            # No restaurar un perfil si Auth pudo haber sido eliminado pese al error de red.
+            try:
+                auth = cliente.auth.admin.get_user_by_id(uid).user
+                if auth and str(auth.id) == str(uid):
+                    cliente.table('usuarios').insert(u).execute()
+                    return False, 'No se eliminó Auth. Se restauró el perfil inactivo.'
+            except Exception:
+                pass
+            return False, 'El perfil fue eliminado, pero Auth no está confirmado. Revisa Authentication > Users antes de reintentar.'
+    except Exception:
+        return False, 'No se pudo eliminar o confirmar la eliminación. Revisa las referencias y el perfil en Supabase.'
 
 
 def mostrar_modulo_usuarios():
@@ -296,6 +370,7 @@ def mostrar_modulo_usuarios():
                 st.warning('El perfil actual no coincide con los cuatro perfiles previstos. Revisa antes de guardar.')
             with st.form(f'editar_{uid}'):
                 nombre = st.text_input('Nombre completo', value=u['nombre'])
+                login = st.text_input('Nombre de usuario', value=u['nombre_usuario'], max_chars=40)
                 perfil = st.selectbox('Perfil', list(PERFILES), index=list(PERFILES).index(actual) if actual else None, disabled=propio)
                 activo = st.checkbox('Usuario activo', value=u['activo'], disabled=propio)
                 confirmar = st.checkbox('Confirmo los cambios del perfil')
@@ -304,11 +379,29 @@ def mostrar_modulo_usuarios():
                 if not confirmar:
                     st.warning('Confirma los cambios.')
                 else:
-                    ok,msg = editar_usuario(uid,nombre,perfil,activo)
+                    ok,msg = editar_usuario(uid,nombre,login,perfil,activo)
                     if ok:
                         st.session_state['mensaje_admin_usuarios'] = msg
                         st.rerun()
                     st.error(msg)
+            if not propio:
+                with st.expander('Eliminar usuario definitivamente'):
+                    st.warning('Solo cuentas inactivas sin registros asociados. Esta acción es irreversible.')
+                    with st.form(f'eliminar_{uid}'):
+                        texto = st.text_input('Escribe el nombre de usuario para confirmar', key=f'confirmar_baja_{uid}')
+                        aceptar = st.checkbox('Entiendo que la eliminación es definitiva')
+                        borrar = st.form_submit_button('Eliminar usuario', disabled=bool(u['activo']))
+                    if u['activo']:
+                        st.caption('Desactiva la cuenta y guarda los cambios primero.')
+                    if borrar:
+                        if not aceptar:
+                            st.warning('Confirma la eliminación.')
+                        else:
+                            ok, msg = eliminar_usuario(uid, texto)
+                            if ok:
+                                st.session_state['mensaje_admin_usuarios'] = msg
+                                st.rerun()
+                            st.error(msg)
     with claves:
         opciones = {u['id']:u for u in usuarios if u['activo']}
         with st.form('form_restablecer_password', clear_on_submit=True):
