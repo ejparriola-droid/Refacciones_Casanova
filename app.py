@@ -116,6 +116,30 @@ def vista(df):
     return df[[c for c in COLUMNAS if c in df.columns]].rename(columns=ETIQUETAS)
 
 
+def agregar_auditoria_actualizacion(base, salida):
+    salida = salida.copy()
+    # El historial es consultable por todos los usuarios activos; los perfiles
+    # de otros usuarios no necesariamente son visibles por las políticas RLS.
+    nombres = {}
+    if base['usuario_modificacion'].notna().any():
+        try:
+            historial = consultar('historial_refacciones',
+                                  'id,usuario_id,usuario_nombre,tipo_movimiento')
+            if not historial.empty:
+                historial = historial[historial['tipo_movimiento'].eq('SEGUIMIENTO')]
+                historial = historial.dropna(subset=['usuario_id','usuario_nombre'])
+                nombres = dict(zip(historial['usuario_id'], historial['usuario_nombre']))
+        except Exception:
+            st.warning('No fue posible consultar los nombres del historial de seguimiento.')
+    autores = base['usuario_modificacion'].map(nombres)
+    autores = autores.fillna('Usuario no disponible').where(base['usuario_modificacion'].notna(), '—')
+    fechas = pd.to_datetime(base['ultima_modificacion'], utc=True, errors='coerce', format='mixed')
+    fechas = fechas.dt.tz_convert('America/Mexico_City').dt.strftime('%d/%m/%Y %H:%M:%S').fillna('—')
+    salida['Última actualización por'] = autores
+    salida['Fecha y hora de actualización'] = fechas
+    return salida
+
+
 def agregar_auditoria_estatus(base, salida):
     salida = salida.copy()
     col_usuario = 'Usuario del último cambio de estatus'
@@ -266,7 +290,7 @@ def dashboard():
             type='primary' if elegido == categoria else 'secondary',
             on_click=seleccionar_categoria, args=(categoria,), use_container_width=True)
     st.caption(f'Total de refacciones filtradas: {len(base):,}')
-    exportar_con_auditoria(base, vista(base),'Dashboard_Refacciones','export_dashboard')
+    exportar_con_auditoria(base, agregar_auditoria_actualizacion(base, vista(base)),'Dashboard_Refacciones','export_dashboard')
 
 
 def editar(registro, catalogo):
@@ -423,26 +447,9 @@ def refacciones():
                'hora_alta','codigo_refaccion','activo_en_base']
     visible = vista(base.drop(columns=ocultas, errors='ignore'))
     descargable = vista(base)
-    # El historial es consultable por todos los usuarios activos; los perfiles
-    # de otros usuarios no necesariamente son visibles por las políticas RLS.
-    nombres = {}
-    if base['usuario_modificacion'].notna().any():
-        try:
-            historial = consultar('historial_refacciones',
-                                  'id,usuario_id,usuario_nombre,tipo_movimiento')
-            if not historial.empty:
-                historial = historial[historial['tipo_movimiento'].eq('SEGUIMIENTO')]
-                historial = historial.dropna(subset=['usuario_id','usuario_nombre'])
-                nombres = dict(zip(historial['usuario_id'], historial['usuario_nombre']))
-        except Exception:
-            st.warning('No fue posible consultar los nombres del historial de seguimiento.')
-    autores = base['usuario_modificacion'].map(nombres)
-    autores = autores.fillna('Usuario no disponible').where(base['usuario_modificacion'].notna(), '—')
-    fechas = pd.to_datetime(base['ultima_modificacion'], utc=True, errors='coerce', format='mixed')
-    fechas = fechas.dt.tz_convert('America/Mexico_City').dt.strftime('%d/%m/%Y %H:%M:%S').fillna('—')
-    for tabla in (visible, descargable):
-        tabla['Última actualización por'] = autores
-        tabla['Fecha y hora de actualización'] = fechas
+    descargable = agregar_auditoria_actualizacion(base, descargable)
+    for columna in ('Última actualización por', 'Fecha y hora de actualización'):
+        visible[columna] = descargable[columna]
     st.dataframe(visible,hide_index=True,use_container_width=True)
     exportar_con_auditoria(base, descargable,'Refacciones_en_seguimiento','export_refacciones')
     registros = {r['id']:r for r in base.to_dict('records')}
