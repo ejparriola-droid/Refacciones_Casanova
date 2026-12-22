@@ -49,7 +49,7 @@ ETIQUETAS = {'taller':'Taller','folio_ws':'Folio WS','serie':'Serie','placa':'Pl
  'cantidad':'Cantidad','comentarios':'Comentarios de origen','estatus_refaccion':'Estatus de origen',
  'persona_alta':'Persona Alta','fecha_alta':'Fecha de Alta','hora_alta':'Hora Alta',
  'codigo_refaccion':'Código de refacción','seguimiento':'Estatus de seguimiento',
- 'orden_servicio':'Orden de Servicio','comentarios_seguimiento':'Comentarios de seguimiento','fecha_estimada_entrega':'Fecha estimada de entrega',
+ 'orden_servicio':'Orden de Compra','comentarios_seguimiento':'Comentarios de seguimiento','fecha_estimada_entrega':'Fecha estimada de entrega',
  'activo_en_base':'En base'}
 COLUMNAS = list(ETIQUETAS)
 RANGOS_ANTIGUEDAD = ['DE 0 A 3 DÍAS', 'DE 4 A 10 DÍAS', 'DE 11 A 20 DÍAS', 'MÁS DE 20 DÍAS']
@@ -369,9 +369,9 @@ def editar(registro, catalogo):
         comentarios_actuales = ''
     with st.form('editar_'+str(registro['id'])):
         estatus = st.selectbox('Estatus de seguimiento',ids,index=ids.index(actual) if actual in ids else None,format_func=lambda x:nombres[x], placeholder='Conservar estatus actual', disabled=not ids)
-        orden = st.text_input('Orden de Servicio', value=orden_actual, disabled=not permiso)
+        orden = st.text_input('Orden de Compra', value=orden_actual, disabled=not permiso)
         if not permiso:
-            st.caption('Orden de Servicio editable únicamente por Adquisiciones y Admin.')
+            st.caption('Orden de Compra editable únicamente por Adquisiciones y Admin.')
         comentarios = st.text_area('Comentarios de seguimiento',value=comentarios_actuales)
         entrega = st.date_input('Fecha estimada de entrega',value=fecha,disabled=not permiso,format='DD/MM/YYYY',min_value=date(1900,1,1),max_value=date(2100,12,31))
         if not permiso:
@@ -536,13 +536,13 @@ def historico_refacciones():
             hist = hist.merge(datos,on='refaccion_id',how='left')
         hist = hist.sort_values('fecha_movimiento',ascending=False)
         hist = fechas_locales(hist,'fecha_movimiento')
-        for origen, destino in [('datos_anteriores','Orden de Servicio anterior'),('datos_nuevos','Orden de Servicio nueva')]:
+        for origen, destino in [('datos_anteriores','Orden de Compra anterior'),('datos_nuevos','Orden de Compra nueva')]:
             hist[destino] = hist[origen].map(lambda d: d.get('orden_servicio') if isinstance(d, dict) else None) if origen in hist else None
-        columnas = ['fecha_movimiento','usuario_nombre','tipo_movimiento','folio_ws','serie','placa','refaccion','estatus_anterior','estatus_nuevo','Orden de Servicio anterior','Orden de Servicio nueva','comentarios_anteriores','comentarios_nuevos','fecha_entrega_anterior','fecha_entrega_nueva','activo_anterior','activo_nuevo']
+        columnas = ['fecha_movimiento','usuario_nombre','tipo_movimiento','folio_ws','serie','placa','refaccion','estatus_anterior','estatus_nuevo','Orden de Compra anterior','Orden de Compra nueva','comentarios_anteriores','comentarios_nuevos','fecha_entrega_anterior','fecha_entrega_nueva','activo_anterior','activo_nuevo']
         visible = hist[[c for c in columnas if c in hist]].rename(columns={**ETIQUETAS,'fecha_movimiento':'Fecha de movimiento','usuario_nombre':'Usuario','tipo_movimiento':'Movimiento'})
         st.dataframe(visible,hide_index=True,use_container_width=True)
         # Conservar todas las columnas originales del Excel y ubicar las OC junto a los estatus.
-        columnas_oc = ['Orden de Servicio anterior', 'Orden de Servicio nueva']
+        columnas_oc = ['Orden de Compra anterior', 'Orden de Compra nueva']
         columnas_excel = [c for c in hist.columns if c not in columnas_oc]
         posicion = columnas_excel.index('estatus_nuevo') + 1 if 'estatus_nuevo' in columnas_excel else len(columnas_excel)
         columnas_excel[posicion:posicion] = columnas_oc
