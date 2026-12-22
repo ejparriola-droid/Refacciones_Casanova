@@ -537,12 +537,16 @@ def historico_refacciones():
         hist = hist.sort_values('fecha_movimiento',ascending=False)
         hist = fechas_locales(hist,'fecha_movimiento')
         for origen, destino in [('datos_anteriores','Orden de Servicio anterior'),('datos_nuevos','Orden de Servicio nueva')]:
-            if origen in hist:
-                hist[destino] = hist[origen].map(lambda d: d.get('orden_servicio') if isinstance(d, dict) else None)
-        columnas = ['Orden de Servicio anterior','Orden de Servicio nueva','fecha_movimiento','usuario_nombre','tipo_movimiento','folio_ws','serie','placa','refaccion','estatus_anterior','estatus_nuevo','comentarios_anteriores','comentarios_nuevos','fecha_entrega_anterior','fecha_entrega_nueva','activo_anterior','activo_nuevo']
+            hist[destino] = hist[origen].map(lambda d: d.get('orden_servicio') if isinstance(d, dict) else None) if origen in hist else None
+        columnas = ['fecha_movimiento','usuario_nombre','tipo_movimiento','folio_ws','serie','placa','refaccion','estatus_anterior','estatus_nuevo','Orden de Servicio anterior','Orden de Servicio nueva','comentarios_anteriores','comentarios_nuevos','fecha_entrega_anterior','fecha_entrega_nueva','activo_anterior','activo_nuevo']
         visible = hist[[c for c in columnas if c in hist]].rename(columns={**ETIQUETAS,'fecha_movimiento':'Fecha de movimiento','usuario_nombre':'Usuario','tipo_movimiento':'Movimiento'})
         st.dataframe(visible,hide_index=True,use_container_width=True)
-        exportar(hist,'Historial_refacciones','export_historial')
+        # Conservar todas las columnas originales del Excel y ubicar las OC junto a los estatus.
+        columnas_oc = ['Orden de Servicio anterior', 'Orden de Servicio nueva']
+        columnas_excel = [c for c in hist.columns if c not in columnas_oc]
+        posicion = columnas_excel.index('estatus_nuevo') + 1 if 'estatus_nuevo' in columnas_excel else len(columnas_excel)
+        columnas_excel[posicion:posicion] = columnas_oc
+        exportar(hist[columnas_excel],'Historial_refacciones','export_historial')
     else:
         st.info('No hay movimientos registrados.')
     st.subheader('Refacciones fuera de la base actual')
